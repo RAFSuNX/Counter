@@ -29,6 +29,19 @@ spec:
                 secretKeyRef:
                   name: stocktracker-secret
                   key: openai-api-key
+            - name: OPENAI_BASE_URL
+              value: https://api.openai.com/v1
+            - name: OPENAI_MODEL
+              value: gpt-6-luna
+            - name: EMBEDDING_BASE_URL
+              value: https://api.jina.ai/v1
+            - name: EMBEDDING_MODEL
+              value: jina-clip-v2
+            - name: EMBEDDING_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: stocktracker-secret
+                  key: embedding-api-key
             - name: RUST_LOG
               value: info
           readinessProbe:
