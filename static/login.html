@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#3457d5">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<title>Sign in · Counter</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="signin">
+  <form class="card" id="form">
+    <div class="brand"><span class="mark" aria-hidden="true">C</span><h1>Counter</h1></div>
+    <p>Sign in to see and update your inventory.</p>
+    <label>Username <input id="username" autocomplete="username" autocapitalize="none" required autofocus></label>
+    <label>Password <input id="password" type="password" autocomplete="current-password" required></label>
+    <p class="error" id="error" role="alert"></p>
+    <button class="primary" id="submit">Sign in</button>
+  </form>
+</div>
+<script>
+const $ = (id) => document.getElementById(id);
+$('form').onsubmit = async (event) => {
+  event.preventDefault();
+  $('submit').disabled = true;
+  $('error').textContent = '';
+  try {
+    const response = await fetch('/api/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: $('username').value.trim(), password: $('password').value }),
+    });
+    if (response.ok) return location.replace('/');
+    $('error').textContent = response.status === 401 ? 'Wrong username or password.' : 'Sign-in failed. Try again.';
+    $('password').select();
+  } catch {
+    $('error').textContent = 'Cannot reach the server.';
+  }
+  $('submit').disabled = false;
+};
+</script>
+</body>
+</html>

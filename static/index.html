@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#3457d5">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<title>Counter</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="brand"><span class="mark" aria-hidden="true">C</span><h1>Counter</h1></div>
+    <div class="who"><span id="username"></span><button type="button" id="install" hidden>Install app</button><button type="button" id="logout">Sign out</button></div>
+  </header>
+  <nav class="tabs" aria-label="View">
+    <button type="button" data-tab="chat" aria-pressed="true">Assistant</button>
+    <button type="button" data-tab="inventory" aria-pressed="false">Inventory</button>
+  </nav>
+  <main id="main" data-show="chat">
+    <section class="panel" id="chat" aria-label="Assistant">
+      <div class="title"><h2>Assistant</h2></div>
+      <div id="log" aria-live="polite">
+        <div class="msg">Tell me what came in (article number, how many, price per piece or total), or add a photo and ask about it.</div>
+      </div>
+      <form class="composer" id="form">
+        <div class="preview" id="preview" hidden><img alt="Attached photo"><button type="button" class="small" id="remove">Remove photo</button></div>
+        <div class="line">
+          <button type="button" id="shoot" class="touch">Camera</button>
+          <button type="button" id="attach">Photo</button>
+          <input type="file" id="camera" accept="image/*" capture="environment" hidden>
+          <input type="file" id="file" accept="image/*" hidden>
+          <textarea id="text" rows="1" aria-label="Message" placeholder="Message, or paste a photo"></textarea>
+          <button class="primary" id="send">Send</button>
+        </div>
+      </form>
+    </section>
+    <section class="panel" id="inventory" aria-label="Inventory">
+      <div class="title"><h2>Inventory</h2></div>
+      <div class="stats">
+        <div class="stat"><span>Products</span><b id="products">0</b></div>
+        <div class="stat"><span>Pieces</span><b id="pieces">0</b></div>
+        <div class="stat"><span>Total cost</span><b id="cost">0</b></div>
+      </div>
+      <div class="search"><input id="search" type="search" placeholder="Search article number" aria-label="Search article number"></div>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>Photo</th><th>Article</th><th class="num">Quantity</th><th class="num optional">Avg price</th><th class="num">Total cost</th><th class="optional">Last import</th></tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+</div>
+<dialog id="viewer"><img alt=""><form method="dialog"><button>Close</button></form></dialog>
+<script>
+const $ = (id) => document.getElementById(id);
+const turns = [];
+let attached = null;
+let products = [];
+
+const number = (value) => Number(value).toLocaleString(undefined, { maximumFractionDigits: 2 });
+
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+}
+
+// Every request goes through here, so an ended session always lands on the sign-in page.
+async function api(path, options) {
+  const response = await fetch(path, options);
+  if (response.status === 401) {
+    location.replace('/login');
+    throw new Error('Signed out.');
+  }
+  return response;
+}
+
+function say(kind, ...content) {
+  const node = el('div', { className: 'msg ' + kind }, ...content);
+  $('log').append(node);
+  $('log').scrollTop = $('log').scrollHeight;
+  return node;
+}
+
+function attach(dataUrl) {
+  attached = dataUrl;
+  $('preview').hidden = !dataUrl;
+  if (dataUrl) $('preview').querySelector('img').src = dataUrl;
+  $('file').value = '';
+  $('camera').value = '';
+}
+
+// Shrinks to 1024px JPEG so uploads and the database stay small.
+async function load(file) {
+  try {
+    const bitmap = await createImageBitmap(file);
+    const scale = Math.min(1, 1024 / Math.max(bitmap.width, bitmap.height));
+    const canvas = el('canvas', { width: Math.round(bitmap.width * scale), height: Math.round(bitmap.height * scale) });
+    const context = canvas.getContext('2d');
+    context.fillStyle = '#fff';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    attach(canvas.toDataURL('image/jpeg', 0.85));
+  } catch {
+    say('error', 'That file could not be read as an image.');
+  }
+}
+
+const imageIn = (files) => [...files].find((f) => f.type.startsWith('image/'));
+$('attach').onclick = () => $('file').click();
+// Some Android pickers offer no camera, so it has its own button.
+$('shoot').onclick = () => $('camera').click();
+for (const input of [$('file'), $('camera')]) input.onchange = () => input.files[0] && load(input.files[0]);
+
+// Chrome offers installing only over HTTPS; the button shows when it does.
+let installPrompt = null;
+window.addEventListener('beforeinstallprompt', (event) => {
+  event.preventDefault();
+  installPrompt = event;
+  $('install').hidden = false;
+});
+window.addEventListener('appinstalled', () => { $('install').hidden = true; });
+$('install').onclick = async () => {
+  $('install').hidden = true;
+  await installPrompt.prompt();
+};
+$('remove').onclick = () => attach(null);
+document.addEventListener('paste', (event) => {
+  const file = imageIn(event.clipboardData.files);
+  if (file) { event.preventDefault(); load(file); }
+});
+$('chat').addEventListener('dragover', (event) => { event.preventDefault(); $('chat').classList.add('dragging'); });
+$('chat').addEventListener('dragleave', (event) => { if (!$('chat').contains(event.relatedTarget)) $('chat').classList.remove('dragging'); });
+$('chat').addEventListener('drop', (event) => {
+  event.preventDefault();
+  $('chat').classList.remove('dragging');
+  const file = imageIn(event.dataTransfer.files);
+  if (file) load(file);
+});
+$('text').addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); $('form').requestSubmit(); }
+});
+
+for (const tab of document.querySelectorAll('[data-tab]')) {
+  tab.onclick = () => {
+    $('main').dataset.show = tab.dataset.tab;
+    document.querySelectorAll('[data-tab]').forEach((t) => t.setAttribute('aria-pressed', t === tab));
+  };
+}
+
+$('logout').onclick = async () => {
+  await api('/api/logout', { method: 'POST' });
+  location.replace('/login');
+};
+
+function view(src, alt) {
+  Object.assign($('viewer').querySelector('img'), { src, alt });
+  $('viewer').showModal();
+}
+
+function photo(id, alt) {
+  return el('img', { loading: 'lazy', alt, src: '/api/photos/' + id });
+}
+
+// A thumbnail that opens the full picture.
+function zoomable(id, alt) {
+  const button = el('button', { type: 'button', className: 'zoom', ariaLabel: `Enlarge: ${alt}` }, photo(id, alt));
+  button.onclick = () => view('/api/photos/' + id, alt);
+  return button;
+}
+
+async function remove(kind, id) {
+  const response = await api(`/api/${kind}/${id}`, { method: 'DELETE' });
+  if (!response.ok && response.status !== 404) return alert('Could not delete it.');
+  turns.push({ role: 'assistant', text: `[deleted by the user: ${kind} ${id}]` });
+  await refresh();
+  return true;
+}
+
+function savedCard(item) {
+  const undo = el('button', { type: 'button', className: 'small', textContent: 'Undo' });
+  undo.onclick = async () => {
+    if (item.photo_id && !await remove('photos', item.photo_id)) return;
+    if (item.batch_id && !await remove('batches', item.batch_id)) return;
+    undo.replaceWith('Undone');
+  };
+  const text = item.batch_id
+    ? `Saved ${item.article_number}: ${item.quantity} × ${number(item.unit_price)} = ${number(item.total_price)}, ${item.imported_on}` +
+      (item.new_product ? ' (new product) ' : ' ')
+    : `Added a photo to ${item.article_number} `;
+  // The saved photo is shown so a wrong one is noticed and undone.
+  say('saved', text, undo, ...(item.photo_id ? [photo(item.photo_id, `Photo saved to ${item.article_number}`)] : []));
+}
+
+function matchCard(matches) {
+  const choices = matches.map((m) => {
+    const button = el('button', { type: 'button' },
+      ...(m.photo_id ? [photo(m.photo_id, '')] : []), `${m.article_number} (${m.total_quantity} in stock)`);
+    button.onclick = () => {
+      if ($('send').disabled) return;
+      $('text').value = `It is ${m.article_number}. ${$('text').value}`.trim();
+      $('form').requestSubmit();
+    };
+    return button;
+  });
+  say('', 'Tap the right one:', el('div', { className: 'matches' }, ...choices));
+}
+
+$('form').onsubmit = async (event) => {
+  event.preventDefault();
+  const text = $('text').value.trim();
+  const image = attached;
+  if ((!text && !image) || $('send').disabled) return;
+
+  const message = { role: 'user', text, image };
+  turns.push(message);
+  const bubble = say('user', text, ...(image ? [el('img', { src: image, alt: 'Attached photo' })] : []));
+  $('text').value = '';
+  attach(null);
+  $('send').disabled = true;
+  const waiting = say('thinking', 'Working…');
+
+  try {
+    // A photo goes with its own message and the next one (to answer a question), no further.
+    const withPhoto = turns.filter((m) => m.role === 'user').slice(-2).findLast((m) => m.image);
+    const response = await api('/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        today: new Date().toLocaleDateString('sv'),
+        messages: turns.map((m) => (m === withPhoto ? m : { role: m.role, text: m.text })),
+      }),
+    });
+    if (!response.ok) throw new Error(await response.text() || response.statusText);
+    const { reply, saved, matches } = await response.json();
+    waiting.remove();
+    say('', reply);
+    saved.forEach(savedCard);
+    if (matches.length && !saved.length) matchCard(matches);
+    const notes = saved.map((s) => s.batch_id
+      ? `\n[saved: batch ${s.batch_id}, ${s.article_number}, ${s.quantity} pieces, total ${s.total_price}, ${s.imported_on}]`
+      : `\n[saved: photo added to ${s.article_number}]`);
+    turns.push({ role: 'assistant', text: reply + notes.join('') });
+    // Once something is saved, the photo must not reach the next product.
+    if (saved.length) turns.forEach((m) => delete m.image);
+  } catch (error) {
+    waiting.remove();
+    turns.splice(turns.indexOf(message), 1);
+    bubble.classList.add('failed');
+    say('error', `Not sent: ${error.message} Check the inventory before sending it again.`);
+    $('text').value = text;
+    attach(image);
+  } finally {
+    $('send').disabled = false;
+    refresh();
+  }
+};
+
+function row(p, open) {
+  const batches = p.batches.map((b) => {
+    const button = el('button', { type: 'button', className: 'small', textContent: 'Delete' });
+    const last = p.batches.length === 1 ? ' It is the only one, so the product and its photos go too.' : '';
+    button.onclick = () => confirm(`Delete this import of ${b.quantity} × ${p.article_number}?${last}`) && remove('batches', b.batch_id);
+    return el('li', {}, `${b.imported_on}: ${b.quantity} × ${number(b.unit_price)} = ${number(b.total_price)}`, button);
+  });
+  const photos = p.photos.map((id) => {
+    const button = el('button', { type: 'button', className: 'small', textContent: 'Remove photo' });
+    button.onclick = () => confirm(`Remove this photo of ${p.article_number}?`) && remove('photos', id);
+    return el('li', {}, zoomable(id, `Photo of ${p.article_number}`), button);
+  });
+  const details = el('details', { open },
+    el('summary', { textContent: 'Imports and photos' }), el('ul', { className: 'history' }, ...batches, ...photos));
+  details.dataset.id = p.id;
+  // On a phone each row becomes a card, which shows data-label in place of the column header.
+  const cell = (className, label, content) => {
+    const td = el('td', { className }, content);
+    td.dataset.label = label;
+    return td;
+  };
+  return el('tr', { className: 'product' },
+    cell('c-photo', '', p.photos.length ? zoomable(p.photos[0], p.article_number) : '–'),
+    el('td', { className: 'c-article' }, el('strong', { textContent: p.article_number }), details),
+    cell('num c-quantity', 'Quantity', number(p.total_quantity)),
+    cell('num c-price', 'Avg price', number(p.avg_unit_price)),
+    cell('num c-cost', 'Total cost', number(p.total_cost)),
+    cell('c-date', 'Last import', p.last_imported_on));
+}
+
+function render() {
+  const sum = (key) => number(products.reduce((total, p) => total + Number(p[key]), 0));
+  $('products').textContent = number(products.length);
+  $('pieces').textContent = sum('total_quantity');
+  $('cost').textContent = sum('total_cost');
+
+  // Keep opened rows open across refreshes.
+  const open = new Set([...document.querySelectorAll('#rows details[open]')].map((d) => d.dataset.id));
+  const wanted = $('search').value.trim().toUpperCase();
+  const shown = products.filter((p) => p.article_number.includes(wanted));
+  $('rows').replaceChildren(...shown.map((p) => row(p, open.has(String(p.id)))));
+  if (!shown.length) {
+    const why = products.length ? 'No article number matches.' : 'Nothing recorded yet.';
+    $('rows').append(el('tr', {}, el('td', { colSpan: 6, className: 'empty', textContent: why })));
+  }
+}
+$('search').oninput = render;
+
+async function refresh() {
+  const response = await api('/api/inventory');
+  if (!response.ok) return;
+  products = await response.json();
+  render();
+}
+
+api('/api/me').then((r) => r.json()).then((me) => { $('username').textContent = me.username; });
+refresh();
+</script>
+</body>
+</html>

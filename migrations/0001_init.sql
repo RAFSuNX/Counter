@@ -1,31 +1,32 @@
-CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+CREATE EXTENSION IF NOT EXISTS vector;
 
 CREATE TABLE products (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    name TEXT NOT NULL,
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     article_number TEXT NOT NULL UNIQUE,
-    price_per_pcs NUMERIC(12, 2) NOT NULL DEFAULT 0,
-    image_url TEXT,
-    category TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE TABLE stock_levels (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    product_id UUID NOT NULL REFERENCES products(id),
-    quantity INTEGER NOT NULL DEFAULT 0,
-    location TEXT,
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE(product_id)
-);
-
-CREATE TABLE stock_events (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    product_id UUID NOT NULL REFERENCES products(id),
-    delta INTEGER NOT NULL,
-    note TEXT,
+-- One row per import. A product's totals are the sums over its batches.
+CREATE TABLE batches (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    product_id BIGINT NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+    quantity INTEGER NOT NULL CHECK (quantity > 0),
+    unit_price NUMERIC(14, 2) NOT NULL CHECK (unit_price >= 0),
+    total_price NUMERIC(14, 2) NOT NULL CHECK (total_price >= 0),
+    imported_on DATE NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX ON stock_events(product_id);
-CREATE INDEX ON stock_events(created_at DESC);
+CREATE INDEX ON batches (product_id);
+
+CREATE TABLE product_photos (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    product_id BIGINT NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+    image BYTEA NOT NULL,
+    image_type TEXT NOT NULL,
+    -- Embedding of the picture itself. No fixed size, so the embedding model can be changed.
+    embedding vector NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX ON product_photos (product_id);
