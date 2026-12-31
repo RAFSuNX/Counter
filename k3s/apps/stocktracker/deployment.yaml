@@ -1,0 +1,50 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: stocktracker
+  namespace: stocktracker
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: stocktracker
+  template:
+    metadata:
+      labels:
+        app: stocktracker
+    spec:
+      containers:
+        - name: stocktracker
+          image: ghcr.io/rafsunx/counter:latest # {"$imagepolicy": "flux-system:stocktracker"}
+          ports:
+            - containerPort: 8080
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: stocktracker-secret
+                  key: database-url
+            - name: OPENAI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: stocktracker-secret
+                  key: openai-api-key
+            - name: RUST_LOG
+              value: info
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: stocktracker
+  namespace: stocktracker
+spec:
+  selector:
+    app: stocktracker
+  ports:
+    - port: 8080
