@@ -3,7 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-<meta name="theme-color" content="#3457d5">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1c1c1c" media="(prefers-color-scheme: dark)">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icon-192.png">
 <link rel="apple-touch-icon" href="/icon-192.png">
@@ -13,7 +14,7 @@
 <body>
 <div class="signin">
   <form class="card" id="form">
-    <div class="brand"><span class="mark" aria-hidden="true">C</span><h1>Counter</h1></div>
+    <h1 class="logo" role="heading" aria-level="1" aria-label="Counter"></h1>
     <p>Sign in to see and update your inventory.</p>
     <label>Username <input id="username" autocomplete="username" autocapitalize="none" required autofocus></label>
     <label>Password <input id="password" type="password" autocomplete="current-password" required></label>

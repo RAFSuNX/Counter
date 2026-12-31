@@ -1,5 +1,6 @@
 //! Request types and the validation of everything that comes from the browser or the model.
 
+use crate::db::{Batch, Changes};
 use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Deserialize;
@@ -30,6 +31,66 @@ pub struct StockEntry {
     pub imported_on: Option<String>,
     #[serde(default)]
     pub save_photo: bool,
+}
+
+impl StockEntry {
+    /// `today` is used when no import date was given.
+    pub fn checked(self, today: &str) -> Result<Batch> {
+        let unit_price = self.unit_price.filter(|v| !v.is_null());
+        let total_price = self.total_price.filter(|v| !v.is_null());
+        ensure!(self.quantity > 0, "quantity must be above zero");
+        ensure!(
+            unit_price.is_some() != total_price.is_some(),
+            "give exactly one of unit_price and total_price"
+        );
+        Ok(Batch {
+            article_number: article_number(&self.article_number)?,
+            quantity: self.quantity,
+            unit_price: unit_price.as_ref().map(money).transpose()?,
+            total_price: total_price.as_ref().map(money).transpose()?,
+            imported_on: date(self.imported_on.as_deref().unwrap_or(today))?.to_string(),
+        })
+    }
+}
+
+/// An edit of one import, from the table or from the assistant.
+#[derive(Debug, Default, Deserialize)]
+pub struct ImportEdit {
+    pub quantity: Option<i32>,
+    pub unit_price: Option<Value>,
+    pub total_price: Option<Value>,
+    pub imported_on: Option<String>,
+}
+
+impl ImportEdit {
+    pub fn checked(self) -> Result<Changes> {
+        let unit_price = self.unit_price.filter(|v| !v.is_null());
+        let total_price = self.total_price.filter(|v| !v.is_null());
+        ensure!(
+            unit_price.is_none() || total_price.is_none(),
+            "give only one of unit_price and total_price"
+        );
+        ensure!(
+            self.quantity.is_none_or(|q| q > 0),
+            "quantity must be above zero"
+        );
+        if let Some(text) = &self.imported_on {
+            date(text)?;
+        }
+        ensure!(
+            self.quantity.is_some()
+                || unit_price.is_some()
+                || total_price.is_some()
+                || self.imported_on.is_some(),
+            "nothing to change"
+        );
+        Ok(Changes {
+            quantity: self.quantity,
+            unit_price: unit_price.as_ref().map(money).transpose()?,
+            total_price: total_price.as_ref().map(money).transpose()?,
+            imported_on: self.imported_on,
+        })
+    }
 }
 
 pub fn article_number(raw: &str) -> Result<String> {
@@ -108,6 +169,20 @@ mod tests {
             json!(null),
         ] {
             assert!(money(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn an_edit_needs_one_clear_change() {
+        let edit = |raw| serde_json::from_value::<ImportEdit>(raw).unwrap().checked();
+        assert!(edit(json!({ "quantity": 2 })).is_ok());
+        for bad in [
+            json!({}),
+            json!({ "quantity": 0 }),
+            json!({ "unit_price": 1, "total_price": 2 }),
+            json!({ "imported_on": "today" }),
+        ] {
+            assert!(edit(bad.clone()).is_err(), "{bad}");
         }
     }
 

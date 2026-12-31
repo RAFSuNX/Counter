@@ -3,321 +3,131 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-<meta name="theme-color" content="#3457d5">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1c1c1c" media="(prefers-color-scheme: dark)">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icon-192.png">
 <link rel="apple-touch-icon" href="/icon-192.png">
 <title>Counter</title>
 <link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
 </head>
 <body>
-<div class="app">
-  <header>
-    <div class="brand"><span class="mark" aria-hidden="true">C</span><h1>Counter</h1></div>
-    <div class="who"><span id="username"></span><button type="button" id="install" hidden>Install app</button><button type="button" id="logout">Sign out</button></div>
-  </header>
-  <nav class="tabs" aria-label="View">
-    <button type="button" data-tab="chat" aria-pressed="true">Assistant</button>
-    <button type="button" data-tab="inventory" aria-pressed="false">Inventory</button>
+<div class="shell">
+  <nav class="side" aria-label="Main">
+    <a class="brand" href="#/" aria-label="Counter"><span class="logo"></span></a>
+    <div class="links">
+      <a href="#/" data-nav="dashboard"><i data-icon="home"></i>Dashboard</a>
+      <a href="#/products" data-nav="products"><i data-icon="box"></i>Products</a>
+      <a href="#/imports" data-nav="imports"><i data-icon="import"></i>Imports</a>
+      <a href="#/assistant" data-nav="assistant"><i data-icon="chat"></i>Assistant</a>
+      <a href="#/account" data-nav="account"><i data-icon="user"></i>Account</a>
+    </div>
+    <div class="signed-in">Signed in as <b data-username></b></div>
   </nav>
-  <main id="main" data-show="chat">
-    <section class="panel" id="chat" aria-label="Assistant">
-      <div class="title"><h2>Assistant</h2></div>
-      <div id="log" aria-live="polite">
-        <div class="msg">Tell me what came in (article number, how many, price per piece or total), or add a photo and ask about it.</div>
+
+  <main id="main" tabindex="-1">
+    <p id="problem" class="notice bad" role="alert" hidden><span></span> <button type="button" id="retry">Try again</button></p>
+
+    <section data-view="dashboard" hidden>
+      <span class="logo on-phone" role="img" aria-label="Counter"></span>
+      <div class="head"><h1>Dashboard</h1><button type="button" class="primary" data-add>Add stock</button></div>
+      <div class="kpis" id="kpis"></div>
+      <div class="columns">
+        <div class="panel">
+          <div class="panel-head"><h2>Import cost by month</h2><span class="muted">Last 12 months</span></div>
+          <div id="chart" class="chart"></div>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><h2>Missing photos</h2><a href="#/products?photos=none" id="missing-all">See all</a></div>
+          <div id="missing"></div>
+        </div>
       </div>
-      <form class="composer" id="form">
-        <div class="preview" id="preview" hidden><img alt="Attached photo"><button type="button" class="small" id="remove">Remove photo</button></div>
-        <div class="line">
-          <button type="button" id="shoot" class="touch">Camera</button>
-          <button type="button" id="attach">Photo</button>
+      <div class="panel">
+        <div class="panel-head"><h2>Latest imports</h2><a href="#/imports">See all</a></div>
+        <div id="latest"></div>
+      </div>
+    </section>
+
+    <section data-view="products" hidden>
+      <div class="head"><h1>Products</h1>
+        <div class="buttons"><button type="button" id="export-products">Export CSV</button><button type="button" class="primary" data-add>Add stock</button></div>
+      </div>
+      <div class="filters">
+        <input id="product-search" type="search" placeholder="Search article number" aria-label="Search article number">
+        <select id="product-photos" aria-label="Photos"><option value="">All products</option><option value="none">Without a photo</option></select>
+        <select id="product-sort" aria-label="Sort by">
+          <option value="article">Article number</option><option value="recent">Latest import</option>
+          <option value="quantity">Most pieces</option><option value="low">Fewest pieces</option><option value="cost">Highest cost</option>
+        </select>
+        <div class="toggle" role="group" aria-label="Layout"><button type="button" data-layout="grid">Grid</button><button type="button" data-layout="list">List</button></div>
+      </div>
+      <p class="muted" id="product-count" role="status"></p>
+      <div id="product-list"></div>
+    </section>
+
+    <section data-view="product" hidden><div id="product"></div></section>
+
+    <section data-view="imports" hidden>
+      <div class="head"><h1>Imports</h1>
+        <div class="buttons"><button type="button" id="export-imports">Export CSV</button><button type="button" class="primary" data-add>Add stock</button></div>
+      </div>
+      <div class="filters">
+        <input id="import-search" type="search" placeholder="Search article number" aria-label="Search article number">
+        <label class="inline">From <input id="import-from" type="date"></label>
+        <label class="inline">To <input id="import-to" type="date"></label>
+      </div>
+      <p class="muted" id="import-count" role="status"></p>
+      <div class="panel" id="import-list"></div>
+    </section>
+
+    <section data-view="assistant" class="assistant" hidden>
+      <div class="head"><h1>Assistant</h1><button type="button" id="new-chat">New chat</button></div>
+      <div class="panel chat" id="chat">
+        <div id="log" aria-live="polite"></div>
+        <form id="composer">
+          <div class="preview" id="preview" hidden><img alt="Attached photo"><button type="button" class="small" id="remove-photo">Remove photo</button></div>
+          <div class="line">
+            <button type="button" class="square touch" id="shoot" aria-label="Take a photo"><i data-icon="camera"></i></button>
+            <button type="button" class="square" id="attach" aria-label="Choose a photo"><i data-icon="image"></i></button>
+            <textarea id="text" rows="1" aria-label="Message" placeholder="Write a message"></textarea>
+            <button class="primary square" id="send" aria-label="Send"><i data-icon="send"></i></button>
+          </div>
           <input type="file" id="camera" accept="image/*" capture="environment" hidden>
           <input type="file" id="file" accept="image/*" hidden>
-          <textarea id="text" rows="1" aria-label="Message" placeholder="Message, or paste a photo"></textarea>
-          <button class="primary" id="send">Send</button>
-        </div>
-      </form>
+        </form>
+      </div>
     </section>
-    <section class="panel" id="inventory" aria-label="Inventory">
-      <div class="title"><h2>Inventory</h2></div>
-      <div class="stats">
-        <div class="stat"><span>Products</span><b id="products">0</b></div>
-        <div class="stat"><span>Pieces</span><b id="pieces">0</b></div>
-        <div class="stat"><span>Total cost</span><b id="cost">0</b></div>
-      </div>
-      <div class="search"><input id="search" type="search" placeholder="Search article number" aria-label="Search article number"></div>
-      <div class="scroll">
-        <table>
-          <thead><tr><th>Photo</th><th>Article</th><th class="num">Quantity</th><th class="num optional">Avg price</th><th class="num">Total cost</th><th class="optional">Last import</th></tr></thead>
-          <tbody id="rows"></tbody>
-        </table>
-      </div>
+
+    <section data-view="account" class="narrow" hidden>
+      <div class="head"><h1>Account</h1></div>
+      <div class="panel"><div class="panel-head"><h2>Signed in as <span data-username></span></h2></div>
+        <p class="muted">A sign-in lasts 7 days on each device.</p><button type="button" id="logout">Sign out</button></div>
+      <form class="panel fields" id="password-form">
+        <div class="panel-head"><h2>Change password</h2></div>
+        <input type="text" autocomplete="username" data-username-field hidden>
+        <label>Current password <input type="password" id="current-password" autocomplete="current-password" required></label>
+        <label>New password <input type="password" id="new-password" autocomplete="new-password" minlength="10" maxlength="72" required aria-describedby="password-hint"></label>
+        <p class="muted" id="password-hint">At least 10 characters. Your other devices are signed out.</p>
+        <p class="error" id="password-error" role="alert"></p>
+        <div><button class="primary">Change password</button></div>
+      </form>
+      <div class="panel" id="install-panel" hidden><div class="panel-head"><h2>Install Counter</h2></div>
+        <p class="muted">Opens in its own window, with an icon on your home screen or desktop.</p><button type="button" class="primary" id="install">Install app</button></div>
     </section>
   </main>
 </div>
-<dialog id="viewer"><img alt=""><form method="dialog"><button>Close</button></form></dialog>
-<script>
-const $ = (id) => document.getElementById(id);
-const turns = [];
-let attached = null;
-let products = [];
 
-const number = (value) => Number(value).toLocaleString(undefined, { maximumFractionDigits: 2 });
-
-function el(tag, props = {}, ...children) {
-  const node = Object.assign(document.createElement(tag), props);
-  node.append(...children);
-  return node;
-}
-
-// Every request goes through here, so an ended session always lands on the sign-in page.
-async function api(path, options) {
-  const response = await fetch(path, options);
-  if (response.status === 401) {
-    location.replace('/login');
-    throw new Error('Signed out.');
-  }
-  return response;
-}
-
-function say(kind, ...content) {
-  const node = el('div', { className: 'msg ' + kind }, ...content);
-  $('log').append(node);
-  $('log').scrollTop = $('log').scrollHeight;
-  return node;
-}
-
-function attach(dataUrl) {
-  attached = dataUrl;
-  $('preview').hidden = !dataUrl;
-  if (dataUrl) $('preview').querySelector('img').src = dataUrl;
-  $('file').value = '';
-  $('camera').value = '';
-}
-
-// Shrinks to 1024px JPEG so uploads and the database stay small.
-async function load(file) {
-  try {
-    const bitmap = await createImageBitmap(file);
-    const scale = Math.min(1, 1024 / Math.max(bitmap.width, bitmap.height));
-    const canvas = el('canvas', { width: Math.round(bitmap.width * scale), height: Math.round(bitmap.height * scale) });
-    const context = canvas.getContext('2d');
-    context.fillStyle = '#fff';
-    context.fillRect(0, 0, canvas.width, canvas.height);
-    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    attach(canvas.toDataURL('image/jpeg', 0.85));
-  } catch {
-    say('error', 'That file could not be read as an image.');
-  }
-}
-
-const imageIn = (files) => [...files].find((f) => f.type.startsWith('image/'));
-$('attach').onclick = () => $('file').click();
-// Some Android pickers offer no camera, so it has its own button.
-$('shoot').onclick = () => $('camera').click();
-for (const input of [$('file'), $('camera')]) input.onchange = () => input.files[0] && load(input.files[0]);
-
-// Chrome offers installing only over HTTPS; the button shows when it does.
-let installPrompt = null;
-window.addEventListener('beforeinstallprompt', (event) => {
-  event.preventDefault();
-  installPrompt = event;
-  $('install').hidden = false;
-});
-window.addEventListener('appinstalled', () => { $('install').hidden = true; });
-$('install').onclick = async () => {
-  $('install').hidden = true;
-  await installPrompt.prompt();
-};
-$('remove').onclick = () => attach(null);
-document.addEventListener('paste', (event) => {
-  const file = imageIn(event.clipboardData.files);
-  if (file) { event.preventDefault(); load(file); }
-});
-$('chat').addEventListener('dragover', (event) => { event.preventDefault(); $('chat').classList.add('dragging'); });
-$('chat').addEventListener('dragleave', (event) => { if (!$('chat').contains(event.relatedTarget)) $('chat').classList.remove('dragging'); });
-$('chat').addEventListener('drop', (event) => {
-  event.preventDefault();
-  $('chat').classList.remove('dragging');
-  const file = imageIn(event.dataTransfer.files);
-  if (file) load(file);
-});
-$('text').addEventListener('keydown', (event) => {
-  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); $('form').requestSubmit(); }
-});
-
-for (const tab of document.querySelectorAll('[data-tab]')) {
-  tab.onclick = () => {
-    $('main').dataset.show = tab.dataset.tab;
-    document.querySelectorAll('[data-tab]').forEach((t) => t.setAttribute('aria-pressed', t === tab));
-  };
-}
-
-$('logout').onclick = async () => {
-  await api('/api/logout', { method: 'POST' });
-  location.replace('/login');
-};
-
-function view(src, alt) {
-  Object.assign($('viewer').querySelector('img'), { src, alt });
-  $('viewer').showModal();
-}
-
-function photo(id, alt) {
-  return el('img', { loading: 'lazy', alt, src: '/api/photos/' + id });
-}
-
-// A thumbnail that opens the full picture.
-function zoomable(id, alt) {
-  const button = el('button', { type: 'button', className: 'zoom', ariaLabel: `Enlarge: ${alt}` }, photo(id, alt));
-  button.onclick = () => view('/api/photos/' + id, alt);
-  return button;
-}
-
-async function remove(kind, id) {
-  const response = await api(`/api/${kind}/${id}`, { method: 'DELETE' });
-  if (!response.ok && response.status !== 404) return alert('Could not delete it.');
-  turns.push({ role: 'assistant', text: `[deleted by the user: ${kind} ${id}]` });
-  await refresh();
-  return true;
-}
-
-function savedCard(item) {
-  const undo = el('button', { type: 'button', className: 'small', textContent: 'Undo' });
-  undo.onclick = async () => {
-    if (item.photo_id && !await remove('photos', item.photo_id)) return;
-    if (item.batch_id && !await remove('batches', item.batch_id)) return;
-    undo.replaceWith('Undone');
-  };
-  const text = item.batch_id
-    ? `Saved ${item.article_number}: ${item.quantity} × ${number(item.unit_price)} = ${number(item.total_price)}, ${item.imported_on}` +
-      (item.new_product ? ' (new product) ' : ' ')
-    : `Added a photo to ${item.article_number} `;
-  // The saved photo is shown so a wrong one is noticed and undone.
-  say('saved', text, undo, ...(item.photo_id ? [photo(item.photo_id, `Photo saved to ${item.article_number}`)] : []));
-}
-
-function matchCard(matches) {
-  const choices = matches.map((m) => {
-    const button = el('button', { type: 'button' },
-      ...(m.photo_id ? [photo(m.photo_id, '')] : []), `${m.article_number} (${m.total_quantity} in stock)`);
-    button.onclick = () => {
-      if ($('send').disabled) return;
-      $('text').value = `It is ${m.article_number}. ${$('text').value}`.trim();
-      $('form').requestSubmit();
-    };
-    return button;
-  });
-  say('', 'Tap the right one:', el('div', { className: 'matches' }, ...choices));
-}
-
-$('form').onsubmit = async (event) => {
-  event.preventDefault();
-  const text = $('text').value.trim();
-  const image = attached;
-  if ((!text && !image) || $('send').disabled) return;
-
-  const message = { role: 'user', text, image };
-  turns.push(message);
-  const bubble = say('user', text, ...(image ? [el('img', { src: image, alt: 'Attached photo' })] : []));
-  $('text').value = '';
-  attach(null);
-  $('send').disabled = true;
-  const waiting = say('thinking', 'Working…');
-
-  try {
-    // A photo goes with its own message and the next one (to answer a question), no further.
-    const withPhoto = turns.filter((m) => m.role === 'user').slice(-2).findLast((m) => m.image);
-    const response = await api('/api/chat', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        today: new Date().toLocaleDateString('sv'),
-        messages: turns.map((m) => (m === withPhoto ? m : { role: m.role, text: m.text })),
-      }),
-    });
-    if (!response.ok) throw new Error(await response.text() || response.statusText);
-    const { reply, saved, matches } = await response.json();
-    waiting.remove();
-    say('', reply);
-    saved.forEach(savedCard);
-    if (matches.length && !saved.length) matchCard(matches);
-    const notes = saved.map((s) => s.batch_id
-      ? `\n[saved: batch ${s.batch_id}, ${s.article_number}, ${s.quantity} pieces, total ${s.total_price}, ${s.imported_on}]`
-      : `\n[saved: photo added to ${s.article_number}]`);
-    turns.push({ role: 'assistant', text: reply + notes.join('') });
-    // Once something is saved, the photo must not reach the next product.
-    if (saved.length) turns.forEach((m) => delete m.image);
-  } catch (error) {
-    waiting.remove();
-    turns.splice(turns.indexOf(message), 1);
-    bubble.classList.add('failed');
-    say('error', `Not sent: ${error.message} Check the inventory before sending it again.`);
-    $('text').value = text;
-    attach(image);
-  } finally {
-    $('send').disabled = false;
-    refresh();
-  }
-};
-
-function row(p, open) {
-  const batches = p.batches.map((b) => {
-    const button = el('button', { type: 'button', className: 'small', textContent: 'Delete' });
-    const last = p.batches.length === 1 ? ' It is the only one, so the product and its photos go too.' : '';
-    button.onclick = () => confirm(`Delete this import of ${b.quantity} × ${p.article_number}?${last}`) && remove('batches', b.batch_id);
-    return el('li', {}, `${b.imported_on}: ${b.quantity} × ${number(b.unit_price)} = ${number(b.total_price)}`, button);
-  });
-  const photos = p.photos.map((id) => {
-    const button = el('button', { type: 'button', className: 'small', textContent: 'Remove photo' });
-    button.onclick = () => confirm(`Remove this photo of ${p.article_number}?`) && remove('photos', id);
-    return el('li', {}, zoomable(id, `Photo of ${p.article_number}`), button);
-  });
-  const details = el('details', { open },
-    el('summary', { textContent: 'Imports and photos' }), el('ul', { className: 'history' }, ...batches, ...photos));
-  details.dataset.id = p.id;
-  // On a phone each row becomes a card, which shows data-label in place of the column header.
-  const cell = (className, label, content) => {
-    const td = el('td', { className }, content);
-    td.dataset.label = label;
-    return td;
-  };
-  return el('tr', { className: 'product' },
-    cell('c-photo', '', p.photos.length ? zoomable(p.photos[0], p.article_number) : '–'),
-    el('td', { className: 'c-article' }, el('strong', { textContent: p.article_number }), details),
-    cell('num c-quantity', 'Quantity', number(p.total_quantity)),
-    cell('num c-price', 'Avg price', number(p.avg_unit_price)),
-    cell('num c-cost', 'Total cost', number(p.total_cost)),
-    cell('c-date', 'Last import', p.last_imported_on));
-}
-
-function render() {
-  const sum = (key) => number(products.reduce((total, p) => total + Number(p[key]), 0));
-  $('products').textContent = number(products.length);
-  $('pieces').textContent = sum('total_quantity');
-  $('cost').textContent = sum('total_cost');
-
-  // Keep opened rows open across refreshes.
-  const open = new Set([...document.querySelectorAll('#rows details[open]')].map((d) => d.dataset.id));
-  const wanted = $('search').value.trim().toUpperCase();
-  const shown = products.filter((p) => p.article_number.includes(wanted));
-  $('rows').replaceChildren(...shown.map((p) => row(p, open.has(String(p.id)))));
-  if (!shown.length) {
-    const why = products.length ? 'No article number matches.' : 'Nothing recorded yet.';
-    $('rows').append(el('tr', {}, el('td', { colSpan: 6, className: 'empty', textContent: why })));
-  }
-}
-$('search').oninput = render;
-
-async function refresh() {
-  const response = await api('/api/inventory');
-  if (!response.ok) return;
-  products = await response.json();
-  render();
-}
-
-api('/api/me').then((r) => r.json()).then((me) => { $('username').textContent = me.username; });
-refresh();
-</script>
+<dialog id="editor" aria-labelledby="editor-title">
+  <form id="editor-form" class="fields">
+    <h2 id="editor-title"></h2>
+    <div id="editor-fields" class="fields"></div>
+    <p class="error" id="editor-error" role="alert"></p>
+    <!-- The confirm button comes first so that Enter presses it. -->
+    <div class="actions"><button class="primary" id="editor-ok">Save</button><button type="button" id="editor-cancel">Cancel</button></div>
+  </form>
+</dialog>
+<dialog id="viewer" aria-label="Photo"><img alt=""><form method="dialog"><button>Close</button></form></dialog>
+<div id="toasts" role="status"></div>
 </body>
 </html>

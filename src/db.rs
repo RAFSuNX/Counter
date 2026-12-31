@@ -9,16 +9,16 @@ pub struct Photo {
     pub embedding: String,
 }
 
-pub struct Batch<'a> {
-    pub article_number: &'a str,
+pub struct Batch {
+    pub article_number: String,
     pub quantity: i32,
     pub unit_price: Option<String>,
     pub total_price: Option<String>,
-    pub imported_on: &'a str,
+    pub imported_on: String,
 }
 
 /// Records one import, creating the product if it is new, and adds the photo if one is given.
-pub async fn add_batch(pool: &PgPool, batch: Batch<'_>, photo: Option<Photo>) -> Result<Value> {
+pub async fn add_batch(pool: &PgPool, batch: Batch, photo: Option<Photo>) -> Result<Value> {
     let mut tx = pool.begin().await?;
 
     // The no-op update locks the row and returns its id; xmax is 0 only for a fresh insert.
@@ -27,23 +27,27 @@ pub async fn add_batch(pool: &PgPool, batch: Batch<'_>, photo: Option<Photo>) ->
          ON CONFLICT (article_number) DO UPDATE SET article_number = EXCLUDED.article_number
          RETURNING id, xmax = 0",
     )
-    .bind(batch.article_number)
+    .bind(&batch.article_number)
     .fetch_one(&mut *tx)
     .await?;
 
     let photo_id = match photo {
-        Some(photo) => store_photo(&mut tx, batch.article_number, photo).await?,
+        Some(photo) => store_photo(&mut tx, &batch.article_number, photo).await?,
         None => None,
     };
 
     let mut saved: Value = sqlx::query_scalar(
-        "INSERT INTO batches (product_id, quantity, unit_price, total_price, imported_on)
-         VALUES ($1, $2,
-                 COALESCE($3::numeric, ROUND($4::numeric / $2, 2)),
-                 COALESCE($4::numeric, $3::numeric * $2),
-                 $5::date)
-         RETURNING json_build_object('batch_id', id, 'quantity', quantity,
-             'unit_price', unit_price, 'total_price', total_price, 'imported_on', imported_on)",
+        "WITH b AS (INSERT INTO batches (product_id, quantity, imported_on)
+                    VALUES ($1, $2, $5::date) RETURNING *),
+              p AS (INSERT INTO prices (batch_id, unit_price, total_price, basis)
+                    SELECT id,
+                           COALESCE($3::numeric, ROUND($4::numeric / quantity, 2)),
+                           COALESCE($4::numeric, $3::numeric * quantity),
+                           CASE WHEN $3::text IS NULL THEN 'total' ELSE 'unit' END
+                    FROM b RETURNING *)
+         SELECT json_build_object('batch_id', b.id, 'price_id', p.id, 'quantity', b.quantity,
+             'unit_price', p.unit_price, 'total_price', p.total_price, 'imported_on', b.imported_on)
+         FROM b, p",
     )
     .bind(product_id)
     .bind(batch.quantity)
@@ -54,6 +58,7 @@ pub async fn add_batch(pool: &PgPool, batch: Batch<'_>, photo: Option<Photo>) ->
     .await?;
 
     tx.commit().await?;
+    saved["product_id"] = json!(product_id);
     saved["article_number"] = json!(batch.article_number);
     saved["new_product"] = json!(new_product);
     saved["photo_id"] = json!(photo_id);
@@ -62,6 +67,113 @@ pub async fn add_batch(pool: &PgPool, batch: Batch<'_>, photo: Option<Photo>) ->
 
 /// Adds a photo next to the product's others; nothing is overwritten.
 /// None if there is no such product or it already has this exact picture.
+/// New values for an import; None leaves a value as it is.
+pub struct Changes {
+    pub quantity: Option<i32>,
+    pub unit_price: Option<String>,
+    pub total_price: Option<String>,
+    pub imported_on: Option<String>,
+}
+
+/// Edits an import and its price. The ids stay, so everything linked to them does too.
+/// The result carries `before`, so the edit can be undone. None if there is no such import.
+pub async fn update_batch(pool: &PgPool, batch_id: i64, changes: Changes) -> Result<Option<Value>> {
+    let mut tx = pool.begin().await?;
+
+    let before: Option<Value> = sqlx::query_scalar(
+        "SELECT json_build_object('article_number', pr.article_number, 'quantity', b.quantity,
+             'unit_price', p.unit_price, 'total_price', p.total_price, 'basis', p.basis,
+             'imported_on', b.imported_on)
+         FROM batches b JOIN prices p ON p.batch_id = b.id JOIN products pr ON pr.id = b.product_id
+         WHERE b.id = $1 FOR UPDATE OF b, p",
+    )
+    .bind(batch_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(mut before) = before else {
+        return Ok(None);
+    };
+
+    // A new price sets the other figure; with only a new quantity, the figure first given stays.
+    let mut after: Value = sqlx::query_scalar(
+        "WITH b AS (UPDATE batches SET quantity = COALESCE($2, quantity),
+                        imported_on = COALESCE($3::date, imported_on)
+                    WHERE id = $1 RETURNING *)
+         UPDATE prices p SET
+             basis = CASE WHEN $4::text IS NOT NULL THEN 'unit'
+                          WHEN $5::text IS NOT NULL THEN 'total' ELSE p.basis END,
+             unit_price = CASE
+                 WHEN $4::text IS NOT NULL THEN $4::numeric
+                 WHEN $5::text IS NOT NULL OR p.basis = 'total'
+                     THEN ROUND(COALESCE($5::numeric, p.total_price) / b.quantity, 2)
+                 ELSE p.unit_price END,
+             total_price = CASE
+                 WHEN $5::text IS NOT NULL THEN $5::numeric
+                 WHEN $4::text IS NOT NULL OR p.basis = 'unit'
+                     THEN COALESCE($4::numeric, p.unit_price) * b.quantity
+                 ELSE p.total_price END,
+             updated_at = NOW()
+         FROM b WHERE p.batch_id = b.id
+         RETURNING json_build_object('batch_id', b.id, 'price_id', p.id, 'quantity', b.quantity,
+             'unit_price', p.unit_price, 'total_price', p.total_price, 'imported_on', b.imported_on)",
+    )
+    .bind(batch_id)
+    .bind(changes.quantity)
+    .bind(changes.imported_on)
+    .bind(changes.unit_price)
+    .bind(changes.total_price)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    after["article_number"] = before["article_number"].take();
+    after["before"] = before;
+    Ok(Some(after))
+}
+
+pub enum Renamed {
+    Done {
+        from: String,
+    },
+    Missing,
+    /// Another product already has that article number.
+    Taken,
+}
+
+/// Changes a product's article number. Its imports and photos are linked by id and stay.
+pub async fn rename_product(
+    pool: &PgPool,
+    product_id: i64,
+    article_number: &str,
+) -> Result<Renamed> {
+    let mut tx = pool.begin().await?;
+    let from: Option<String> =
+        sqlx::query_scalar("SELECT article_number FROM products WHERE id = $1 FOR UPDATE")
+            .bind(product_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some(from) = from else {
+        return Ok(Renamed::Missing);
+    };
+    let taken: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM products WHERE article_number = $1 AND id <> $2)",
+    )
+    .bind(article_number)
+    .bind(product_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if taken {
+        return Ok(Renamed::Taken);
+    }
+    sqlx::query("UPDATE products SET article_number = $2 WHERE id = $1")
+        .bind(product_id)
+        .bind(article_number)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Renamed::Done { from })
+}
+
 async fn store_photo(
     conn: &mut PgConnection,
     article_number: &str,
@@ -83,6 +195,15 @@ async fn store_photo(
 
 pub async fn add_photo(pool: &PgPool, article_number: &str, photo: Photo) -> Result<Option<i64>> {
     store_photo(&mut *pool.acquire().await?, article_number, photo).await
+}
+
+pub async fn article_number(pool: &PgPool, product_id: i64) -> Result<Option<String>> {
+    Ok(
+        sqlx::query_scalar("SELECT article_number FROM products WHERE id = $1")
+            .bind(product_id)
+            .fetch_optional(pool)
+            .await?,
+    )
 }
 
 pub async fn delete_photo(pool: &PgPool, photo_id: i64) -> Result<bool> {
@@ -117,6 +238,25 @@ pub async fn create_session(
     .await?)
 }
 
+/// Changes a password if the current one is right. The database then ends all that user's sessions.
+pub async fn change_password(
+    pool: &PgPool,
+    username: &str,
+    current: &str,
+    new: &str,
+) -> Result<bool> {
+    let result = sqlx::query(
+        "UPDATE users SET password_hash = crypt($3, gen_salt('bf', 10))
+         WHERE username = $1 AND password_hash = crypt($2, password_hash)",
+    )
+    .bind(username)
+    .bind(current)
+    .bind(new)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() > 0)
+}
+
 /// Who a session token belongs to, if it is still valid.
 pub async fn session_user(pool: &PgPool, token: &str) -> Result<Option<String>> {
     Ok(sqlx::query_scalar(
@@ -145,14 +285,15 @@ pub async fn inventory(pool: &PgPool, article_number: Option<&str>) -> Result<Va
                   (SELECT COALESCE(json_agg(f.id ORDER BY f.id), '[]')
                    FROM product_photos f WHERE f.product_id = p.id) AS photos,
                   SUM(b.quantity) AS total_quantity,
-                  SUM(b.total_price) AS total_cost,
-                  ROUND(SUM(b.total_price) / SUM(b.quantity), 2) AS avg_unit_price,
+                  SUM(c.total_price) AS total_cost,
+                  ROUND(SUM(c.total_price) / SUM(b.quantity), 2) AS avg_unit_price,
                   MAX(b.imported_on) AS last_imported_on,
-                  json_agg(json_build_object('batch_id', b.id, 'quantity', b.quantity,
-                      'unit_price', b.unit_price, 'total_price', b.total_price,
-                      'imported_on', b.imported_on)
+                  json_agg(json_build_object('batch_id', b.id, 'price_id', c.id,
+                      'quantity', b.quantity, 'unit_price', c.unit_price,
+                      'total_price', c.total_price, 'basis', c.basis, 'imported_on', b.imported_on)
                       ORDER BY b.imported_on DESC, b.id DESC) AS batches
            FROM products p JOIN batches b ON b.product_id = p.id
+           JOIN prices c ON c.batch_id = b.id
            WHERE $1::text IS NULL OR p.article_number = $1
            GROUP BY p.id
          ) t",

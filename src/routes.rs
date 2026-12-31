@@ -1,10 +1,13 @@
-use crate::{agent, db, models::ChatRequest};
+use crate::{
+    agent, db,
+    models::{self, ChatRequest, ImportEdit, StockEntry},
+};
 use axum::{
     extract::{DefaultBodyLimit, Extension, Path, Request, State},
     http::{header, HeaderMap, StatusCode},
     middleware::{self, Next},
     response::{Html, IntoResponse, Redirect, Response},
-    routing::{delete, get, post},
+    routing::{delete, get, patch, post},
     Json, Router,
 };
 use serde::Deserialize;
@@ -15,6 +18,7 @@ use tokio::time::{sleep_until, Instant};
 
 const SESSION_SECONDS: u32 = 7 * 24 * 60 * 60;
 const AFTER_WRONG_PASSWORD: Duration = Duration::from_secs(1);
+const MAX_BODY: usize = 10 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct App {
@@ -46,17 +50,48 @@ pub fn router(app: App) -> Router {
         .route("/api/logout", post(logout))
         .route("/api/inventory", get(inventory))
         .route("/api/photos/:id", get(photo).delete(delete_photo))
-        .route("/api/batches/:id", delete(delete_batch))
-        .route(
-            "/api/chat",
-            post(chat).layer(DefaultBodyLimit::max(10 * 1024 * 1024)),
-        )
+        .route("/api/password", post(change_password))
+        .route("/api/batches", post(add_batch))
+        .route("/api/products/:id/photos", post(add_photo))
+        .route("/api/batches/:id", delete(delete_batch).patch(update_batch))
+        .route("/api/products/:id", patch(rename_product))
+        .route("/api/chat", post(chat))
         .route_layer(middleware::from_fn_with_state(app.clone(), require_session))
+        .layer(DefaultBodyLimit::max(MAX_BODY))
         // Everything below is open without signing in.
         .route("/login", get(login_page))
         .route("/api/login", post(login))
-        .route("/style.css", get(style))
-        .route("/manifest.webmanifest", get(manifest))
+        .route(
+            "/style.css",
+            get(|| {
+                asset(
+                    "text/css; charset=utf-8",
+                    include_str!("../static/style.css"),
+                )
+            }),
+        )
+        .route(
+            "/logo.svg",
+            get(|| asset("image/svg+xml", include_str!("../static/logo.svg"))),
+        )
+        .route(
+            "/app.js",
+            get(|| {
+                asset(
+                    "text/javascript; charset=utf-8",
+                    include_str!("../static/app.js"),
+                )
+            }),
+        )
+        .route(
+            "/manifest.webmanifest",
+            get(|| {
+                asset(
+                    "application/manifest+json",
+                    include_str!("../static/manifest.webmanifest"),
+                )
+            }),
+        )
         .route(
             "/icon-192.png",
             get(|| icon(include_bytes!("../static/icon-192.png"))),
@@ -138,6 +173,47 @@ async fn logout(State(app): State<App>, headers: HeaderMap) -> Result<Response, 
     Ok((StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]).into_response())
 }
 
+#[derive(Deserialize)]
+struct NewPassword {
+    current: String,
+    new: String,
+}
+
+async fn change_password(
+    State(app): State<App>,
+    Extension(User(username)): Extension<User>,
+    headers: HeaderMap,
+    Json(body): Json<NewPassword>,
+) -> Result<Response, (StatusCode, String)> {
+    let refuse = |text: &str| Err((StatusCode::BAD_REQUEST, text.to_string()));
+    if body.new.chars().count() < 10 {
+        return refuse("The new password needs at least 10 characters.");
+    }
+    // bcrypt ignores everything after 72 bytes.
+    if body.new.len() > 72 {
+        return refuse("The new password is too long.");
+    }
+    {
+        let mut next_check = app.login_gate.lock().await;
+        sleep_until(*next_check).await;
+        *next_check = Instant::now() + AFTER_WRONG_PASSWORD;
+        if !db::change_password(&app.pool, &username, &body.current, &body.new)
+            .await
+            .map_err(failed)?
+        {
+            return refuse("The current password is wrong.");
+        }
+        *next_check = Instant::now();
+    }
+    // Every session was ended, so this browser gets a new one.
+    let token = db::create_session(&app.pool, &username, &body.new)
+        .await
+        .map_err(failed)?
+        .ok_or((StatusCode::UNAUTHORIZED, "Sign in again.".to_string()))?;
+    let cookie = session_cookie(&headers, &token, SESSION_SECONDS);
+    Ok((StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]).into_response())
+}
+
 async fn me(Extension(User(username)): Extension<User>) -> Json<Value> {
     Json(json!({ "username": username }))
 }
@@ -159,24 +235,14 @@ async fn login_page() -> Html<&'static str> {
     Html(include_str!("../static/login.html"))
 }
 
-async fn style() -> impl IntoResponse {
+/// A text file of the page. Always revalidated, so Cloudflare and browsers never mix versions.
+async fn asset(content_type: &'static str, body: &'static str) -> impl IntoResponse {
     (
         [
-            (header::CONTENT_TYPE, "text/css; charset=utf-8"),
-            // Stops Cloudflare and browsers serving old styling after a deploy.
+            (header::CONTENT_TYPE, content_type),
             (header::CACHE_CONTROL, "no-cache"),
         ],
-        include_str!("../static/style.css"),
-    )
-}
-
-async fn manifest() -> impl IntoResponse {
-    (
-        [
-            (header::CONTENT_TYPE, "application/manifest+json"),
-            (header::CACHE_CONTROL, "no-cache"),
-        ],
-        include_str!("../static/manifest.webmanifest"),
+        body,
     )
 }
 
@@ -220,6 +286,112 @@ async fn delete_photo(
     match db::delete_photo(&app.pool, id).await.map_err(internal)? {
         true => Ok(StatusCode::NO_CONTENT),
         false => Err(StatusCode::NOT_FOUND),
+    }
+}
+
+fn bad_request(error: anyhow::Error) -> (StatusCode, String) {
+    (StatusCode::BAD_REQUEST, error.to_string())
+}
+
+fn failed(error: anyhow::Error) -> (StatusCode, String) {
+    (internal(error), "Something went wrong.".to_string())
+}
+
+/// Embeds an uploaded data URL. Nothing is written if that fails.
+async fn upload(app: &App, data_url: &str) -> Result<db::Photo, (StatusCode, String)> {
+    let image = models::image(data_url).map_err(bad_request)?;
+    app.llm.embed_photo(image).await.map_err(|error| {
+        tracing::error!("photo upload failed: {error:#}");
+        (
+            StatusCode::BAD_GATEWAY,
+            "The photo service did not answer, so nothing was saved. Try again.".to_string(),
+        )
+    })
+}
+
+/// The stock form: the same entry the assistant records, plus an optional photo.
+#[derive(Deserialize)]
+struct StockForm {
+    #[serde(flatten)]
+    entry: StockEntry,
+    today: String,
+    image: Option<String>,
+}
+
+async fn add_batch(
+    State(app): State<App>,
+    Json(form): Json<StockForm>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let batch = form.entry.checked(&form.today).map_err(bad_request)?;
+    let photo = match &form.image {
+        Some(data_url) => Some(upload(&app, data_url).await?),
+        None => None,
+    };
+    db::add_batch(&app.pool, batch, photo)
+        .await
+        .map(Json)
+        .map_err(failed)
+}
+
+#[derive(Deserialize)]
+struct PhotoForm {
+    image: String,
+}
+
+async fn add_photo(
+    State(app): State<App>,
+    Path(id): Path<i64>,
+    Json(form): Json<PhotoForm>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let article_number = db::article_number(&app.pool, id)
+        .await
+        .map_err(failed)?
+        .ok_or((StatusCode::NOT_FOUND, "No such product.".to_string()))?;
+    let photo = upload(&app, &form.image).await?;
+    let photo_id = db::add_photo(&app.pool, &article_number, photo)
+        .await
+        .map_err(failed)?
+        .ok_or((
+            StatusCode::CONFLICT,
+            "This product already has that photo.".to_string(),
+        ))?;
+    Ok(Json(json!({ "photo_id": photo_id })))
+}
+
+async fn update_batch(
+    State(app): State<App>,
+    Path(id): Path<i64>,
+    Json(edit): Json<ImportEdit>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let changes = edit.checked().map_err(bad_request)?;
+    db::update_batch(&app.pool, id, changes)
+        .await
+        .map_err(failed)?
+        .map(Json)
+        .ok_or((StatusCode::NOT_FOUND, "No such import.".to_string()))
+}
+
+#[derive(Deserialize)]
+struct Rename {
+    article_number: String,
+}
+
+async fn rename_product(
+    State(app): State<App>,
+    Path(id): Path<i64>,
+    Json(body): Json<Rename>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    let article_number = models::article_number(&body.article_number).map_err(bad_request)?;
+    match db::rename_product(&app.pool, id, &article_number)
+        .await
+        .map_err(failed)?
+    {
+        db::Renamed::Done { .. } => Ok(StatusCode::NO_CONTENT),
+        db::Renamed::Missing => Err((StatusCode::NOT_FOUND, "No such product.".to_string())),
+        db::Renamed::Taken => Err((
+            StatusCode::CONFLICT,
+            "Another product already has that article number.".to_string(),
+        )),
     }
 }
 
