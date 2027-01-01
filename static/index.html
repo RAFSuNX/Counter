@@ -10,6 +10,8 @@
 <link rel="apple-touch-icon" href="/icon-192.png">
 <title>Counter</title>
 <link rel="stylesheet" href="/style.css">
+<link rel="preload" href="/fonts/geist.woff2" as="font" type="font/woff2" crossorigin>
+<script src="/lang.js" defer></script>
 <script src="/app.js" defer></script>
 </head>
 <body>
@@ -20,10 +22,12 @@
       <a href="#/" data-nav="dashboard"><i data-icon="home"></i>Dashboard</a>
       <a href="#/products" data-nav="products"><i data-icon="box"></i>Products</a>
       <a href="#/imports" data-nav="imports"><i data-icon="import"></i>Imports</a>
+      <a href="#/activity" data-nav="activity"><i data-icon="clock"></i>Activity</a>
       <a href="#/assistant" data-nav="assistant"><i data-icon="chat"></i>Assistant</a>
       <a href="#/account" data-nav="account"><i data-icon="user"></i>Account</a>
     </div>
-    <div class="signed-in">Signed in as <b data-username></b></div>
+    <div class="foot"><div class="toggle" role="group" aria-label="Language" data-languages></div>
+      <div class="signed-in">Signed in as <b data-username></b></div></div>
   </nav>
 
   <main id="main" tabindex="-1">
@@ -42,10 +46,14 @@
           <div class="panel-head"><h2>Missing photos</h2><a href="#/products?photos=none" id="missing-all">See all</a></div>
           <div id="missing"></div>
         </div>
-      </div>
-      <div class="panel">
-        <div class="panel-head"><h2>Latest imports</h2><a href="#/imports">See all</a></div>
-        <div id="latest"></div>
+        <div class="panel">
+          <div class="panel-head"><h2>Latest imports</h2><a href="#/imports">See all</a></div>
+          <div id="latest"></div>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><h2>Recent activity</h2><a href="#/activity">See all</a></div>
+          <div id="recent"></div>
+        </div>
       </div>
     </section>
 
@@ -81,6 +89,20 @@
       <div class="panel" id="import-list"></div>
     </section>
 
+    <section data-view="activity" hidden>
+      <div class="head"><h1>Activity</h1></div>
+      <div class="filters">
+        <input id="activity-search" type="search" placeholder="Search person or article number" aria-label="Search person or article number">
+        <select id="activity-kind" aria-label="Type of activity">
+          <option value="">All activity</option><option value="import">Imports and prices</option><option value="article">Article numbers</option>
+          <option value="photo">Photos</option><option value="account">Sign-ins and passwords</option><option value="assistant">Messages to the assistant</option><option value="export">Exports</option>
+        </select>
+      </div>
+      <p class="muted" id="activity-product" hidden></p>
+      <div id="activity-list"></div>
+      <div><button type="button" id="activity-more" hidden>Show older</button></div>
+    </section>
+
     <section data-view="assistant" class="assistant" hidden>
       <div class="head"><h1>Assistant</h1><button type="button" id="new-chat">New chat</button></div>
       <div class="panel chat" id="chat">
@@ -103,6 +125,9 @@
       <div class="head"><h1>Account</h1></div>
       <div class="panel"><div class="panel-head"><h2>Signed in as <span data-username></span></h2></div>
         <p class="muted">A sign-in lasts 7 days on each device.</p><button type="button" id="logout">Sign out</button></div>
+      <div class="panel on-phone"><div class="panel-head"><h2>Language</h2></div><div class="toggle" role="group" aria-label="Language" data-languages></div></div>
+      <div class="panel on-phone"><div class="panel-head"><h2>Activity</h2></div>
+        <p class="muted">Who changed what, and when. <a href="#/activity">Open activity</a></p></div>
       <form class="panel fields" id="password-form">
         <div class="panel-head"><h2>Change password</h2></div>
         <input type="text" autocomplete="username" data-username-field hidden>

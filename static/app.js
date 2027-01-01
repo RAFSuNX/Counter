@@ -3,10 +3,12 @@
 // ---------------------------------------------------------------- helpers
 
 const $ = (id) => document.getElementById(id);
-const number = (value) => Number(value).toLocaleString(undefined, { maximumFractionDigits: 2 });
+const number = (value) => Number(value).toLocaleString(LOCALE, { maximumFractionDigits: 2 });
 const today = () => new Date().toLocaleDateString('sv');
-const day = (iso) => new Date(iso + 'T00:00').toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
-const plural = (count, one, many) => `${number(count)} ${count === 1 ? one : many}`;
+const day = (iso) => new Date(iso + 'T00:00').toLocaleDateString(LOCALE, { day: 'numeric', month: 'short', year: 'numeric' });
+const plural = (count, one, many) => t(`{n} ${count === 1 ? one : many}`, { n: number(count) });
+// Bengali keyboards type ০-৯; article numbers are stored with 0-9.
+const fold = (text) => text.trim().toUpperCase().replace(/[০-৯]/g, (digit) => digit.charCodeAt(0) - 0x9e6);
 const sum = (list, key) => list.reduce((total, item) => total + Number(item[key]), 0);
 
 const ICONS = {
@@ -14,6 +16,7 @@ const ICONS = {
   box: 'M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9',
   import: 'M12 3v12M7 10l5 5 5-5M4 20h16',
   chat: 'M4 5h16v11H9l-5 4z',
+  clock: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7v5l3 2',
   user: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0',
   camera: 'M4 8h3l2-3h6l2 3h3v11H4zM12 16.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7',
   image: 'M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4',
@@ -24,8 +27,10 @@ for (const node of document.querySelectorAll('[data-icon]')) {
   node.innerHTML = `<svg viewBox="0 0 24 24"><path d="${ICONS[node.dataset.icon]}"/></svg>`;
 }
 
+/** Fixed texts in `props` are translated here; texts holding values go through t() where they are built. */
 function el(tag, props = {}, ...children) {
   const node = Object.assign(document.createElement(tag), props);
+  for (const name of ['textContent', 'ariaLabel']) if (typeof props[name] === 'string') node[name] = t(props[name]);
   node.append(...children);
   return node;
 }
@@ -73,7 +78,7 @@ function photo(id, alt, className = '') {
 
 function picture(product, className) {
   return product.photos.length
-    ? photo(product.photos[0], `Photo of ${product.article_number}`, className)
+    ? photo(product.photos[0], t('Photo of {article}', { article: product.article_number }), className)
     : el('span', { className: `${className} none`, textContent: 'No photo' });
 }
 
@@ -98,8 +103,8 @@ async function shrink(file) {
 
 /** Opens the dialog. `submit` may throw: its message is shown and the dialog stays open. */
 function openDialog({ title, ok = 'Save', fields = [], submit }) {
-  $('editor-title').textContent = title;
-  $('editor-ok').textContent = ok;
+  $('editor-title').textContent = t(title);
+  $('editor-ok').textContent = t(ok);
   $('editor-error').textContent = '';
   $('editor-fields').replaceChildren(...fields);
   $('editor-form').onsubmit = async (event) => {
@@ -110,7 +115,7 @@ function openDialog({ title, ok = 'Save', fields = [], submit }) {
       await submit();
       $('editor').close();
     } catch (error) {
-      $('editor-error').textContent = error.message;
+      $('editor-error').textContent = t(error.message);
     } finally {
       $('editor-ok').disabled = false;
     }
@@ -121,12 +126,21 @@ $('editor-cancel').onclick = () => $('editor').close();
 
 function field(label, props = {}, tag = 'input') {
   const input = el(tag, props);
-  return [el('label', {}, label, input), input];
+  return [el('label', {}, t(label), input), input];
+}
+
+/** The browser's own file button is always in the browser's language, so this has its own. */
+function photoField() {
+  const name = el('span', { className: 'muted', textContent: 'No photo chosen' });
+  const file = el('input', { type: 'file', accept: 'image/*', hidden: true });
+  file.onchange = () => { name.textContent = file.files[0]?.name ?? t('No photo chosen'); };
+  const row = el('div', { className: 'file' }, button('Choose photo', () => file.click()), name, file);
+  return [el('div', { className: 'label' }, el('span', { textContent: 'Photo (optional)' }), row), file];
 }
 
 function priceFields(basisValue, priceValue) {
   const [basisLabel, basis] = field('Price is', {}, 'select');
-  basis.append(new Option('Per piece', 'unit_price'), new Option('For the whole batch', 'total_price'));
+  basis.append(new Option(t('Per piece'), 'unit_price'), new Option(t('For the whole batch'), 'total_price'));
   basis.value = basisValue;
   const [priceLabel, price] = field('Price', { type: 'number', min: 0, step: '0.01', required: true, inputMode: 'decimal', value: priceValue });
   return { basis, price, row: el('div', { className: 'pair' }, basisLabel, priceLabel) };
@@ -143,10 +157,10 @@ function addStock(articleNumber = '') {
   const work = () => {
     const [q, p] = [Number(quantity.value), Number(price.value)];
     other.textContent = q > 0 && price.value !== ''
-      ? (basis.value === 'unit_price' ? `Whole batch: ${number(q * p)}` : `Per piece: ${number(p / q)}`) : '';
+      ? (basis.value === 'unit_price' ? t('Whole batch: {price}', { price: number(q * p) }) : t('Per piece: {price}', { price: number(p / q) })) : '';
   };
   for (const input of [quantity, price, basis]) input.oninput = work;
-  const [fileLabel, file] = field('Photo (optional)', { type: 'file', accept: 'image/*' });
+  const [fileLabel, file] = photoField();
   openDialog({
     title: 'Add stock',
     fields: [known, articleLabel, el('div', { className: 'pair' }, quantityLabel, dateLabel), row, other, fileLabel],
@@ -158,7 +172,8 @@ function addStock(articleNumber = '') {
       });
       const saved = await response.json();
       await refresh();
-      toast(`Saved ${plural(saved.quantity, 'piece', 'pieces')} of ${saved.article_number}${saved.new_product ? ' (new product)' : ''}`);
+      toast(t(saved.new_product ? 'Saved {pieces} of {article} (new product)' : 'Saved {pieces} of {article}',
+        { pieces: plural(saved.quantity, 'piece', 'pieces'), article: saved.article_number }));
     },
   });
 }
@@ -170,8 +185,8 @@ function editImport(product, batch) {
   const { basis, price, row } = priceFields(`${batch.basis}_price`, batch[`${batch.basis}_price`]);
   basis.onchange = () => { price.value = batch[basis.value]; };
   openDialog({
-    title: `Edit import of ${product.article_number}`,
-    fields: [el('div', { className: 'pair' }, quantityLabel, dateLabel), row, el('span', { className: 'id', textContent: `Import ${batch.batch_id} · Price ${batch.price_id}` })],
+    title: t('Edit import of {article}', { article: product.article_number }),
+    fields: [el('div', { className: 'pair' }, quantityLabel, dateLabel), row, el('span', { className: 'id', textContent: `${t('Import ID {id}', { id: batch.batch_id })} · ${t('Price ID {id}', { id: batch.price_id })}` })],
     async submit() {
       await change('PATCH', 'batches', batch.batch_id, { quantity: Number(quantity.value), imported_on: date.value, [basis.value]: price.value });
       toast('Import updated');
@@ -182,10 +197,10 @@ function editImport(product, batch) {
 function deleteImport(product, batch) {
   const last = product.batches.length === 1;
   openDialog({
-    title: `Delete this import of ${product.article_number}?`,
+    title: t('Delete this import of {article}?', { article: product.article_number }),
     ok: 'Delete',
-    fields: [el('p', { textContent: `${plural(batch.quantity, 'piece', 'pieces')} from ${day(batch.imported_on)}. This cannot be undone.` +
-      (last ? ' It is the only import, so the product and its photos are deleted too.' : '') })],
+    fields: [el('p', { textContent: t('{pieces} from {date}. This cannot be undone.', { pieces: plural(batch.quantity, 'piece', 'pieces'), date: day(batch.imported_on) }) +
+      (last ? ` ${t('It is the only import, so the product and its photos are deleted too.')}` : '') })],
     async submit() {
       await change('DELETE', 'batches', batch.batch_id);
       toast('Import deleted');
@@ -196,18 +211,18 @@ function deleteImport(product, batch) {
 function renameProduct(product) {
   const [label, input] = field('Article number', { required: true, maxLength: 100, value: product.article_number });
   openDialog({
-    title: 'Change article number',
+    title: 'Change article',
     fields: [label, el('p', { className: 'muted', textContent: 'Its imports, prices and photos stay with it.' })],
     async submit() {
       await change('PATCH', 'products', product.id, { article_number: input.value });
-      toast('Article number changed');
+      toast('Article changed');
     },
   });
 }
 
 function deletePhoto(product, id) {
   openDialog({
-    title: `Delete this photo of ${product.article_number}?`,
+    title: t('Delete this photo of {article}?', { article: product.article_number }),
     ok: 'Delete',
     fields: [photo(id, '', 'thumb')],
     async submit() {
@@ -241,8 +256,8 @@ async function refresh() {
     $('problem').hidden = true;
   } catch {
     $('problem').hidden = false;
-    $('problem').firstElementChild.textContent = loaded
-      ? 'Could not reload the inventory. These figures may be out of date.' : 'Could not load the inventory.';
+    $('problem').firstElementChild.textContent = t(loaded
+      ? 'Could not reload the inventory. These figures may be out of date.' : 'Could not load the inventory.');
   }
   render();
 }
@@ -250,7 +265,7 @@ $('retry').onclick = refresh;
 
 // ---------------------------------------------------------------- pages
 
-const TITLES = { dashboard: 'Dashboard', products: 'Products', product: 'Product', imports: 'Imports', assistant: 'Assistant', account: 'Account' };
+const TITLES = { dashboard: 'Dashboard', products: 'Products', product: 'Product', imports: 'Imports', activity: 'Activity', assistant: 'Assistant', account: 'Account' };
 
 function route() {
   const [path, query] = location.hash.replace(/^#\/?/, '').split('?');
@@ -261,8 +276,8 @@ function route() {
 
 function render() {
   const { name, id } = route();
-  if (!loaded && !['assistant', 'account'].includes(name)) return;
-  ({ dashboard: renderDashboard, products: renderProducts, product: () => renderProduct(id), imports: renderImports }[name] || (() => {}))();
+  if (!loaded && !['activity', 'assistant', 'account'].includes(name)) return;
+  ({ dashboard: renderDashboard, products: renderProducts, product: () => renderProduct(id), imports: renderImports, activity: () => loadActivity() }[name] || (() => {}))();
 }
 
 function navigate() {
@@ -273,7 +288,7 @@ function navigate() {
     else link.removeAttribute('aria-current');
   }
   if (query?.has('photos')) $('product-photos').value = query.get('photos');
-  document.title = `${TITLES[name]} · Counter`;
+  document.title = `${t(TITLES[name])} · Counter`;
   shownPhoto = null;
   render();
   scrollTo(0, 0);
@@ -295,7 +310,7 @@ function table(headings, rows) {
 
 function cell(label, content, className = '') {
   const td = el('td', { className }, content);
-  if (label) td.dataset.label = label;
+  if (label) td.dataset.label = t(label);
   return td;
 }
 
@@ -324,11 +339,13 @@ function renderDashboard() {
     kpi('Cost this month', number(sum(thisMonth, 'total_price'))));
 
   renderChart(imports);
+  loadRecent();
 
   const missing = products.filter((p) => !p.photos.length);
   $('missing-all').hidden = !missing.length;
   $('missing').replaceChildren(...(missing.length
-    ? [el('p', { className: 'muted', textContent: `${plural(missing.length, 'product has', 'products have')} no photo, so photo search cannot find ${missing.length === 1 ? 'it' : 'them'}.` }),
+    ? [el('p', { className: 'muted', textContent: t(missing.length === 1 ? 'One product has no photo, so photo search cannot find it.'
+      : '{n} products have no photo, so photo search cannot find them.', { n: number(missing.length) }) }),
       el('ul', { className: 'rows' }, ...missing.slice(0, 4).map((p) => el('li', {}, el('a', { href: `#/products/${p.id}` }, el('strong', { textContent: p.article_number }), plural(p.total_quantity, 'piece', 'pieces')))))]
     : [el('p', { className: 'muted', textContent: products.length ? 'Every product has a photo.' : 'Products without a photo are listed here.' })]));
 
@@ -350,7 +367,7 @@ function renderChart(imports) {
   const power = 10 ** Math.floor(Math.log10(highest / 2));
   const step = [1, 2, 5, 10].map((n) => n * power).findLast((s) => highest / s >= 2) || power;
   const top = Math.ceil(highest / step) * step;
-  const short = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 });
+  const short = new Intl.NumberFormat(LOCALE, { notation: 'compact', maximumFractionDigits: 1 });
   const lines = [];
   for (let value = 0; value <= top + step / 2; value += step) {
     const line = el('div', { className: 'grid-line' }, el('span', { textContent: short.format(value) }));
@@ -358,12 +375,12 @@ function renderChart(imports) {
     lines.push(line);
   }
   const bars = months.map((m) => {
-    const name = m.date.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+    const name = m.date.toLocaleDateString(LOCALE, { month: 'long', year: 'numeric' });
     const text = `${name}: ${number(m.cost)}, ${plural(m.pieces, 'piece', 'pieces')}`;
     const fill = el('i');
     fill.style.height = `${(m.cost / top) * 100}%`;
     const bar = el('div', { className: 'bar', tabIndex: 0, role: 'img', ariaLabel: text }, fill,
-      el('span', { textContent: m.date.toLocaleDateString(undefined, { month: 'short' }) }), el('div', { className: 'tip', textContent: text }));
+      el('span', { textContent: m.date.toLocaleDateString(LOCALE, { month: 'short' }) }), el('div', { className: 'tip', textContent: text }));
     return bar;
   });
   $('chart').replaceChildren(...lines, el('div', { className: 'bars' }, ...bars));
@@ -379,7 +396,7 @@ const SORTS = {
 let layout = localStorage.getItem('layout') || 'grid';
 
 function shownProducts() {
-  const wanted = $('product-search').value.trim().toUpperCase();
+  const wanted = fold($('product-search').value);
   return products
     .filter((p) => p.article_number.includes(wanted) && ($('product-photos').value !== 'none' || !p.photos.length))
     .sort(SORTS[$('product-sort').value]);
@@ -398,7 +415,7 @@ function renderProducts() {
     return $('product-list').replaceChildren(el('div', { className: 'products' }, ...shown.map((p) =>
       el('a', { className: 'product-card', href: `#/products/${p.id}` }, picture(p, 'picture'),
         el('div', {}, el('strong', { textContent: p.article_number }), plural(p.total_quantity, 'piece', 'pieces'),
-          el('span', { className: 'muted', textContent: `${number(p.avg_unit_price)} per piece` }))))));
+          el('span', { className: 'muted', textContent: t('{price} per piece', { price: number(p.avg_unit_price) }) }))))));
   }
   const rows = shown.map((p) => el('tr', {},
     cell('', el('a', { href: `#/products/${p.id}` }, picture(p, 'picture thumb'))),
@@ -430,7 +447,7 @@ function renderProduct(id) {
   upload.onchange = async () => {
     if (!upload.files[0]) return;
     add.disabled = true;
-    add.textContent = 'Saving photo…';
+    add.textContent = t('Saving photo…');
     try {
       const response = await send('POST', `/api/products/${id}/photos`, { image: await shrink(upload.files[0]) });
       shownPhoto = (await response.json()).photo_id;
@@ -440,24 +457,24 @@ function renderProduct(id) {
     }
     refresh();
   };
-  const alt = `Photo of ${product.article_number}`;
+  const alt = t('Photo of {article}', { article: product.article_number });
   const main = shownPhoto
     ? [el('button', { type: 'button', className: 'plain', ariaLabel: 'Enlarge photo', onclick: () => view(shownPhoto, alt) }, photo(shownPhoto, alt, 'picture'))]
     : [el('span', { className: 'picture none', textContent: 'No photo yet' })];
   const thumbs = product.photos.length < 2 ? [] : [el('div', { className: 'thumbs' }, ...product.photos.map((photoId, i) => {
-    const thumb = el('button', { type: 'button', className: 'plain', ariaLabel: `Photo ${i + 1}`, onclick: () => { shownPhoto = photoId; renderProduct(id); } }, photo(photoId, '', 'picture thumb'));
+    const thumb = el('button', { type: 'button', className: 'plain', ariaLabel: t('Photo {n}', { n: number(i + 1) }), onclick: () => { shownPhoto = photoId; renderProduct(id); } }, photo(photoId, '', 'picture thumb'));
     thumb.setAttribute('aria-pressed', photoId === shownPhoto);
     return thumb;
   }))];
   const gallery = el('div', { className: 'panel gallery' }, ...main, ...thumbs,
-    ...(shownPhoto ? [el('span', { className: 'id', textContent: `Photo ${shownPhoto}` })] : []),
+    ...(shownPhoto ? [el('span', { className: 'id', textContent: t('Photo ID {id}', { id: shownPhoto }) })] : []),
     el('div', { className: 'buttons' }, add, upload, ...(shownPhoto ? [button('Delete photo', () => deletePhoto(product, shownPhoto))] : [])),
     el('p', { className: 'muted', textContent: 'Photos from several angles make photo search more reliable.' }));
 
   $('product').replaceChildren(el('div', { className: 'stack' },
     el('div', { className: 'head' },
-      el('div', {}, el('a', { href: '#/products', textContent: 'Products' }), el('h1', { textContent: product.article_number }), el('span', { className: 'id', textContent: `Article ${product.id}` })),
-      el('div', { className: 'buttons' }, button('Change number', () => renameProduct(product)), button('Add stock', () => addStock(product.article_number), 'primary'))),
+      el('div', {}, el('a', { href: '#/products', textContent: 'Products' }), el('h1', { textContent: product.article_number }), el('span', { className: 'id', textContent: t('Record ID {id}', { id: product.id }) })),
+      el('div', { className: 'buttons' }, button('Activity', () => { location.hash = `#/activity?product=${id}`; }), button('Change article', () => renameProduct(product)), button('Add stock', () => addStock(product.article_number), 'primary'))),
     el('div', { className: 'detail' }, gallery, el('div', { className: 'stack' },
       el('div', { className: 'kpis' },
         kpi('Pieces', number(product.total_quantity)),
@@ -468,7 +485,7 @@ function renderProduct(id) {
 }
 
 function shownImports() {
-  const wanted = $('import-search').value.trim().toUpperCase();
+  const wanted = fold($('import-search').value);
   const [from, to] = [$('import-from').value, $('import-to').value];
   return allImports()
     .filter((b) => b.product.article_number.includes(wanted) && (!from || b.imported_on >= from) && (!to || b.imported_on <= to))
@@ -478,12 +495,102 @@ function shownImports() {
 function renderImports() {
   const shown = shownImports();
   $('import-count').textContent = shown.length
-    ? `${plural(shown.length, 'import', 'imports')}, ${plural(sum(shown, 'quantity'), 'piece', 'pieces')}, total cost ${number(sum(shown, 'total_price'))}` : '';
+    ? `${plural(shown.length, 'import', 'imports')}, ${plural(sum(shown, 'quantity'), 'piece', 'pieces')}, ${t('total cost {price}', { price: number(sum(shown, 'total_price')) })}` : '';
   $('import-list').replaceChildren(shown.length ? importTable(shown) : products.length
     ? emptyState('No import matches these filters.', button('Clear filters', () => { for (const id of ['import-search', 'import-from', 'import-to']) $(id).value = ''; renderImports(); }))
     : emptyState('No imports yet.', button('Add stock', () => addStock(), 'primary')));
 }
 for (const id of ['import-search', 'import-from', 'import-to']) $(id).oninput = renderImports;
+
+// ---------------------------------------------------------------- activity
+
+const ACTIONS = {
+  import_added: '{who} added an import of {article}', import_edited: '{who} edited an import of {article}', import_deleted: '{who} deleted an import of {article}',
+  article_renamed: '{who} changed the article number of {article}', photo_added: '{who} added a photo to {article}', photo_deleted: '{who} deleted a photo of {article}',
+  account_signed_in: '{who} signed in', account_signed_out: '{who} signed out', account_password_changed: '{who} changed their password',
+  account_sign_in_failed: 'Failed sign-in as {who}', assistant_asked: '{who} wrote to the assistant',
+  export_products: '{who} exported the products', export_imports: '{who} exported the imports',
+};
+const VALUES = {
+  article_number: ['Article number', String], quantity: ['Quantity', number], unit_price: ['Per piece', number],
+  total_price: ['Total', number], imported_on: ['Imported on', day],
+};
+
+/** One line for each value: "Quantity 12 → 15" for a change, "Quantity 12" when added or deleted. */
+function describe({ action, via, details: { before = {}, after = {} } }) {
+  const lines = Object.entries(VALUES).flatMap(([key, [label, show]]) => {
+    const [old, now] = [before[key], after[key]];
+    if (old === now || (old ?? now) === undefined) return [];
+    return [`${t(label)} ${[old, now].filter((v) => v !== undefined).map(show).join(' → ')}`];
+  });
+  const [photoId, batchId] = ['photo_id', 'batch_id'].map((key) => after[key] ?? before[key]);
+  if (action === 'import_added' && after.new_product) lines.push(t('New product'));
+  if (after.product_deleted) lines.push(t('Product deleted too'), ...(before.photos ? [plural(before.photos, 'photo', 'photos')] : []));
+  if (after.message) lines.push(`“${after.message}”`);
+  if (after.with_photo) lines.push(t('With a photo'));
+  if (photoId) lines.push(t('Photo ID {id}', { id: photoId }));
+  if (batchId) lines.push(t('Import ID {id}', { id: batchId }));
+  if (via === 'assistant') lines.push(t('Through the assistant'));
+  return lines.join(' · ');
+}
+
+/** Browsers write AM and PM in Bengali text too; Bengali puts the part of the day first: দুপুর ১:০৭. */
+const moment = (date) => (LANG === 'bn'
+  ? date.toLocaleString(LOCALE, { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit', dayPeriod: 'short' }).replace(/(\S+)\s(\S+)$/, '$2 $1')
+  : date.toLocaleString(LOCALE, { dateStyle: 'medium', timeStyle: 'short' }));
+
+function activityItem(entry) {
+  const exists = products.some((p) => p.id === entry.product_id);
+  const article = entry.article_number ?? '';
+  const sentence = phrase(ACTIONS[entry.action] ?? `{who} ${entry.action}`, {
+    who: el('strong', { textContent: entry.username }),
+    article: exists ? el('a', { href: `#/products/${entry.product_id}`, textContent: article }) : article,
+  });
+  const details = describe(entry);
+  return el('li', {},
+    el('div', { className: 'what' }, el('div', {}, ...sentence), ...(details ? [el('div', { className: 'muted', textContent: details })] : [])),
+    el('time', { className: 'muted', dateTime: entry.happened_at, textContent: moment(new Date(entry.happened_at)) }));
+}
+
+async function loadRecent() {
+  try {
+    const entries = await (await send('GET', '/api/activity')).json();
+    $('recent').replaceChildren(entries.length
+      ? el('ul', { className: 'feed' }, ...entries.slice(0, 5).map(activityItem)) : el('p', { className: 'muted', textContent: 'Nothing yet.' }));
+  } catch {
+    $('recent').replaceChildren(el('p', { className: 'muted', textContent: 'Could not load the activity.' }));
+  }
+}
+
+let activityLoad = 0;
+async function loadActivity(before) {
+  const load = ++activityLoad;
+  const product = route().query?.get('product');
+  const wanted = { before, product, search: fold($('activity-search').value), kind: $('activity-kind').value };
+  const query = new URLSearchParams(Object.entries(wanted).filter(([, value]) => value));
+  let entries;
+  try {
+    entries = await (await send('GET', `/api/activity?${query}`)).json();
+  } catch {
+    if (load === activityLoad) $('activity-list').replaceChildren(emptyState('Could not load the activity.', button('Try again', () => loadActivity())));
+    return;
+  }
+  // A newer search has started since.
+  if (load !== activityLoad) return;
+  const name = products.find((p) => p.id === Number(product))?.article_number ?? t('article {id}', { id: product });
+  $('activity-product').hidden = !product;
+  $('activity-product').replaceChildren(`${t('Changes to {article}.', { article: name })} `, el('a', { href: '#/activity', textContent: 'Show all activity' }));
+  const items = entries.map(activityItem);
+  if (before) $('activity-list').firstElementChild.append(...items);
+  else {
+    $('activity-list').replaceChildren(items.length
+      ? el('ul', { className: 'feed' }, ...items)
+      : emptyState('No activity found.'));
+  }
+  $('activity-more').hidden = entries.length < 50;
+  $('activity-more').onclick = () => loadActivity(entries.at(-1).id);
+}
+for (const id of ['activity-search', 'activity-kind']) $(id).oninput = () => loadActivity();
 
 // ---------------------------------------------------------------- export
 
@@ -492,15 +599,23 @@ function download(name, headings, rows) {
   const safe = (value) => (typeof value === 'string' && /^[=+\-@\t\r]/.test(value) ? `'${value}` : value);
   const line = (values) => values.map((v) => `"${String(safe(v)).replaceAll('"', '""')}"`).join(',');
   // The byte order mark makes Excel read it as UTF-8.
-  const blob = new Blob(['\ufeff' + [headings, ...rows].map(line).join('\r\n')], { type: 'text/csv' });
+  const blob = new Blob(['\ufeff' + [headings.map((h) => t(h)), ...rows].map(line).join('\r\n')], { type: 'text/csv' });
   const link = el('a', { href: URL.createObjectURL(blob), download: `${name}-${today()}.csv` });
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
-$('export-products').onclick = () => download('products',
+async function exportList(name, headings, rows) {
+  try {
+    await send('POST', `/api/exports/${name}`);
+    download(name, headings, rows);
+  } catch (error) {
+    toast(error.message);
+  }
+}
+$('export-products').onclick = () => exportList('products',
   ['Article ID', 'Article number', 'Pieces', 'Average price', 'Total cost', 'Last import', 'Photos'],
   shownProducts().map((p) => [p.id, p.article_number, p.total_quantity, p.avg_unit_price, p.total_cost, p.last_imported_on, p.photos.length]));
-$('export-imports').onclick = () => download('imports',
+$('export-imports').onclick = () => exportList('imports',
   ['Import ID', 'Price ID', 'Article ID', 'Article number', 'Imported on', 'Pieces', 'Price per piece', 'Total price'],
   shownImports().map((b) => [b.batch_id, b.price_id, b.product.id, b.product.article_number, b.imported_on, b.quantity, b.unit_price, b.total_price]));
 
@@ -524,7 +639,7 @@ function startChat() {
   $('log').replaceChildren(el('div', { className: 'start' },
     el('h2', { textContent: 'Record stock or find a product' }),
     el('p', { className: 'muted', textContent: 'Say what came in with its article number, quantity and price. Or add a photo to find out which product it is.' }),
-    el('div', { className: 'buttons' }, ...EXAMPLES.map((text) => button(text, () => { $('text').value = text; $('text').focus(); }, 'small')))));
+    el('div', { className: 'buttons' }, ...EXAMPLES.map((text) => button(text, () => { $('text').value = t(text); $('text').focus(); }, 'small')))));
 }
 $('new-chat').onclick = () => { if (!$('send').disabled) startChat(); };
 
@@ -560,19 +675,22 @@ $('text').addEventListener('keydown', (event) => {
 });
 
 function savedCard(item) {
-  const line = `${plural(item.quantity, 'piece', 'pieces')} × ${number(item.unit_price)} = ${number(item.total_price)}, ${item.imported_on}`;
+  const line = (i) => `${plural(i.quantity, 'piece', 'pieces')} × ${number(i.unit_price)} = ${number(i.total_price)}, ${day(i.imported_on)}`;
+  const article = item.article_number;
   let text;
   let revert;
   if (item.before) {
     const { before } = item;
     const kept = `${before.basis}_price`;
-    text = `Updated ${item.article_number}: ${line} (was ${number(before.quantity)} × ${number(before.unit_price)} = ${number(before.total_price)}, ${before.imported_on}) `;
+    text = t('Updated {article}: {now} (was {before})', { article, now: line(item), before: line(before) });
     revert = () => change('PATCH', 'batches', item.batch_id, { quantity: before.quantity, imported_on: before.imported_on, [kept]: before[kept] });
   } else if (item.renamed_from) {
-    text = `Renamed ${item.renamed_from} to ${item.article_number} `;
+    text = t('Renamed {from} to {article}', { from: item.renamed_from, article });
     revert = () => change('PATCH', 'products', item.product_id, { article_number: item.renamed_from });
   } else {
-    text = item.batch_id ? `Saved ${item.article_number}: ${line}${item.new_product ? ' (new product)' : ''} ` : `Added a photo to ${item.article_number} `;
+    text = item.batch_id
+      ? t(item.new_product ? 'Saved {article}: {now} (new product)' : 'Saved {article}: {now}', { article, now: line(item) })
+      : t('Added a photo to {article}', { article });
     revert = async () => {
       if (item.photo_id) await change('DELETE', 'photos', item.photo_id);
       if (item.batch_id) await change('DELETE', 'batches', item.batch_id);
@@ -582,14 +700,14 @@ function savedCard(item) {
     undo.disabled = true;
     try {
       await revert();
-      undo.replaceWith('Undone');
+      undo.replaceWith(t('Undone'));
     } catch (error) {
       undo.disabled = false;
       toast(error.message);
     }
   }, 'small');
   // A saved photo is shown so a wrong one is noticed and undone.
-  say('saved', text, undo, ...(item.photo_id ? [photo(item.photo_id, `Photo saved to ${item.article_number}`)] : []));
+  say('saved', `${text} `, undo, ...(item.photo_id ? [photo(item.photo_id, t('Photo saved to {article}', { article }))] : []));
 }
 
 function savedNote(s) {
@@ -602,13 +720,13 @@ function matchCard(matches) {
   const choices = matches.map((m) => {
     const choice = button('', () => {
       if ($('send').disabled) return;
-      $('text').value = `It is ${m.article_number}. ${$('text').value}`.trim();
+      $('text').value = `${t('It is {article}.', { article: m.article_number })} ${$('text').value}`.trim();
       $('composer').requestSubmit();
     });
     choice.append(...(m.photo_id ? [photo(m.photo_id, '')] : []), `${m.article_number} (${number(m.total_quantity)})`);
     return choice;
   });
-  say('', 'Tap the right one:', el('div', { className: 'matches' }, ...choices));
+  say('', t('Tap the right one:'), el('div', { className: 'matches' }, ...choices));
 }
 
 $('composer').onsubmit = async (event) => {
@@ -619,17 +737,18 @@ $('composer').onsubmit = async (event) => {
 
   const message = { role: 'user', text, image };
   turns.push(message);
-  const bubble = say('user', text, ...(image ? [el('img', { src: image, alt: 'Attached photo' })] : []));
+  const bubble = say('user', text, ...(image ? [el('img', { src: image, alt: t('Attached photo') })] : []));
   $('text').value = '';
   attach(null);
   $('send').disabled = true;
-  const waiting = say('waiting', 'Working…');
+  const waiting = say('waiting', t('Working…'));
 
   try {
     // A photo goes with its own message and the next one (to answer a question), no further.
     const withPhoto = turns.filter((m) => m.role === 'user').slice(-2).findLast((m) => m.image);
     const response = await send('POST', '/api/chat', {
       today: today(),
+      bengali: LANG === 'bn',
       messages: turns.map((m) => (m === withPhoto ? m : { role: m.role, text: m.text })),
     });
     const { reply, saved, matches } = await response.json();
@@ -644,7 +763,7 @@ $('composer').onsubmit = async (event) => {
     waiting.remove();
     turns.splice(turns.indexOf(message), 1);
     bubble.classList.add('failed');
-    say('bad', `No answer: ${error.message} Check Imports before sending it again.`);
+    say('bad', t('No answer: {problem} Check Imports before sending it again.', { problem: t(error.message) }));
     $('text').value = text;
     attach(image);
   } finally {
@@ -668,7 +787,7 @@ $('password-form').onsubmit = async (event) => {
     $('password-form').reset();
     toast('Password changed');
   } catch (error) {
-    $('password-error').textContent = error.message;
+    $('password-error').textContent = t(error.message);
   }
 };
 

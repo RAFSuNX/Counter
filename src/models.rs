@@ -11,6 +11,9 @@ pub struct ChatRequest {
     pub messages: Vec<ChatMessage>,
     /// The user's local date, YYYY-MM-DD.
     pub today: String,
+    /// The page is shown in Bengali.
+    #[serde(default)]
+    pub bengali: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -93,8 +96,17 @@ impl ImportEdit {
     }
 }
 
+/// Bengali digits become 0-9, so the same number typed on either keyboard is one product.
 pub fn article_number(raw: &str) -> Result<String> {
-    let value = raw.trim().to_uppercase();
+    let value: String = raw
+        .trim()
+        .to_uppercase()
+        .chars()
+        .map(|c| match c {
+            '০'..='৯' => char::from(b'0' + (c as u32 - '০' as u32) as u8),
+            _ => c,
+        })
+        .collect();
     ensure!(!value.is_empty(), "article number is empty");
     ensure!(value.len() <= 100, "article number is too long");
     Ok(value)
@@ -193,6 +205,7 @@ mod tests {
             assert!(date(bad).is_err(), "{bad}");
         }
         assert_eq!(article_number("  ab-1 ").unwrap(), "AB-1");
+        assert_eq!(article_number("ab-০১৯").unwrap(), "AB-019");
         assert!(article_number("   ").is_err());
     }
 

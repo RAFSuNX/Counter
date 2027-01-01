@@ -3,7 +3,7 @@ use crate::{
     models::{self, ChatRequest, ImportEdit, StockEntry},
 };
 use axum::{
-    extract::{DefaultBodyLimit, Extension, Path, Request, State},
+    extract::{DefaultBodyLimit, Extension, Path, Query, Request, State},
     http::{header, HeaderMap, StatusCode},
     middleware::{self, Next},
     response::{Html, IntoResponse, Redirect, Response},
@@ -43,12 +43,23 @@ impl App {
 #[derive(Clone)]
 struct User(String);
 
+impl User {
+    fn actor(&self) -> db::Actor<'_> {
+        db::Actor {
+            username: &self.0,
+            via: "app",
+        }
+    }
+}
+
 pub fn router(app: App) -> Router {
     Router::new()
         .route("/", get(index))
         .route("/api/me", get(me))
         .route("/api/logout", post(logout))
         .route("/api/inventory", get(inventory))
+        .route("/api/activity", get(activity))
+        .route("/api/exports/:list", post(export))
         .route("/api/photos/:id", get(photo).delete(delete_photo))
         .route("/api/password", post(change_password))
         .route("/api/batches", post(add_batch))
@@ -73,6 +84,23 @@ pub fn router(app: App) -> Router {
         .route(
             "/logo.svg",
             get(|| asset("image/svg+xml", include_str!("../static/logo.svg"))),
+        )
+        .route(
+            "/lang.js",
+            get(|| {
+                asset(
+                    "text/javascript; charset=utf-8",
+                    include_str!("../static/lang.js"),
+                )
+            }),
+        )
+        .route(
+            "/fonts/geist.woff2",
+            get(|| font(include_bytes!("../static/fonts/geist.woff2"))),
+        )
+        .route(
+            "/fonts/anek-bangla.woff2",
+            get(|| font(include_bytes!("../static/fonts/anek-bangla.woff2"))),
         )
         .route(
             "/app.js",
@@ -156,16 +184,29 @@ async fn login(
     *next_check = Instant::now() + AFTER_WRONG_PASSWORD;
     let token = db::create_session(&app.pool, &credentials.username, &credentials.password)
         .await
-        .map_err(internal)?
-        .ok_or(StatusCode::UNAUTHORIZED)?;
+        .map_err(internal)?;
+    let Some(token) = token else {
+        db::record_failed_sign_in(&app.pool, &credentials.username)
+            .await
+            .map_err(internal)?;
+        return Err(StatusCode::UNAUTHORIZED);
+    };
     *next_check = Instant::now();
+    let user = User(credentials.username);
+    db::record_event(&app.pool, user.actor(), "account_signed_in", json!({}))
+        .await
+        .map_err(internal)?;
     let cookie = session_cookie(&headers, &token, SESSION_SECONDS);
     Ok((StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]).into_response())
 }
 
-async fn logout(State(app): State<App>, headers: HeaderMap) -> Result<Response, StatusCode> {
+async fn logout(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    headers: HeaderMap,
+) -> Result<Response, StatusCode> {
     if let Some(token) = session_token(&headers) {
-        db::delete_session(&app.pool, token)
+        db::delete_session(&app.pool, user.actor(), token)
             .await
             .map_err(internal)?;
     }
@@ -181,7 +222,7 @@ struct NewPassword {
 
 async fn change_password(
     State(app): State<App>,
-    Extension(User(username)): Extension<User>,
+    Extension(user): Extension<User>,
     headers: HeaderMap,
     Json(body): Json<NewPassword>,
 ) -> Result<Response, (StatusCode, String)> {
@@ -197,7 +238,7 @@ async fn change_password(
         let mut next_check = app.login_gate.lock().await;
         sleep_until(*next_check).await;
         *next_check = Instant::now() + AFTER_WRONG_PASSWORD;
-        if !db::change_password(&app.pool, &username, &body.current, &body.new)
+        if !db::change_password(&app.pool, user.actor(), &body.current, &body.new)
             .await
             .map_err(failed)?
         {
@@ -206,7 +247,7 @@ async fn change_password(
         *next_check = Instant::now();
     }
     // Every session was ended, so this browser gets a new one.
-    let token = db::create_session(&app.pool, &username, &body.new)
+    let token = db::create_session(&app.pool, &user.0, &body.new)
         .await
         .map_err(failed)?
         .ok_or((StatusCode::UNAUTHORIZED, "Sign in again.".to_string()))?;
@@ -246,6 +287,16 @@ async fn asset(content_type: &'static str, body: &'static str) -> impl IntoRespo
     )
 }
 
+async fn font(bytes: &'static [u8]) -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "font/woff2"),
+            (header::CACHE_CONTROL, "public, max-age=31536000"),
+        ],
+        bytes,
+    )
+}
+
 async fn icon(bytes: &'static [u8]) -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "image/png")], bytes)
 }
@@ -255,6 +306,47 @@ async fn inventory(State(app): State<App>) -> Result<Json<Value>, StatusCode> {
         .await
         .map(Json)
         .map_err(internal)
+}
+
+#[derive(Deserialize)]
+struct ActivityFilter {
+    before: Option<i64>,
+    search: Option<String>,
+    kind: Option<String>,
+    product: Option<i64>,
+}
+
+async fn activity(
+    State(app): State<App>,
+    Query(filter): Query<ActivityFilter>,
+) -> Result<Json<Value>, StatusCode> {
+    db::activity(
+        &app.pool,
+        filter.before,
+        filter.search.as_deref(),
+        filter.kind.as_deref(),
+        filter.product,
+    )
+    .await
+    .map(Json)
+    .map_err(internal)
+}
+
+/// The page builds the CSV file itself; this only puts the export in the activity log.
+async fn export(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    Path(list): Path<String>,
+) -> Result<StatusCode, StatusCode> {
+    let action = match list.as_str() {
+        "products" => "export_products",
+        "imports" => "export_imports",
+        _ => return Err(StatusCode::NOT_FOUND),
+    };
+    db::record_event(&app.pool, user.actor(), action, json!({}))
+        .await
+        .map_err(internal)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn photo(
@@ -281,9 +373,13 @@ async fn photo(
 
 async fn delete_photo(
     State(app): State<App>,
+    Extension(user): Extension<User>,
     Path(id): Path<i64>,
 ) -> Result<StatusCode, StatusCode> {
-    match db::delete_photo(&app.pool, id).await.map_err(internal)? {
+    match db::delete_photo(&app.pool, user.actor(), id)
+        .await
+        .map_err(internal)?
+    {
         true => Ok(StatusCode::NO_CONTENT),
         false => Err(StatusCode::NOT_FOUND),
     }
@@ -320,6 +416,7 @@ struct StockForm {
 
 async fn add_batch(
     State(app): State<App>,
+    Extension(user): Extension<User>,
     Json(form): Json<StockForm>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let batch = form.entry.checked(&form.today).map_err(bad_request)?;
@@ -327,7 +424,7 @@ async fn add_batch(
         Some(data_url) => Some(upload(&app, data_url).await?),
         None => None,
     };
-    db::add_batch(&app.pool, batch, photo)
+    db::add_batch(&app.pool, user.actor(), batch, photo)
         .await
         .map(Json)
         .map_err(failed)
@@ -340,6 +437,7 @@ struct PhotoForm {
 
 async fn add_photo(
     State(app): State<App>,
+    Extension(user): Extension<User>,
     Path(id): Path<i64>,
     Json(form): Json<PhotoForm>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
@@ -348,7 +446,7 @@ async fn add_photo(
         .map_err(failed)?
         .ok_or((StatusCode::NOT_FOUND, "No such product.".to_string()))?;
     let photo = upload(&app, &form.image).await?;
-    let photo_id = db::add_photo(&app.pool, &article_number, photo)
+    let photo_id = db::add_photo(&app.pool, user.actor(), &article_number, photo)
         .await
         .map_err(failed)?
         .ok_or((
@@ -360,11 +458,12 @@ async fn add_photo(
 
 async fn update_batch(
     State(app): State<App>,
+    Extension(user): Extension<User>,
     Path(id): Path<i64>,
     Json(edit): Json<ImportEdit>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let changes = edit.checked().map_err(bad_request)?;
-    db::update_batch(&app.pool, id, changes)
+    db::update_batch(&app.pool, user.actor(), id, changes)
         .await
         .map_err(failed)?
         .map(Json)
@@ -378,11 +477,12 @@ struct Rename {
 
 async fn rename_product(
     State(app): State<App>,
+    Extension(user): Extension<User>,
     Path(id): Path<i64>,
     Json(body): Json<Rename>,
 ) -> Result<StatusCode, (StatusCode, String)> {
     let article_number = models::article_number(&body.article_number).map_err(bad_request)?;
-    match db::rename_product(&app.pool, id, &article_number)
+    match db::rename_product(&app.pool, user.actor(), id, &article_number)
         .await
         .map_err(failed)?
     {
@@ -397,9 +497,13 @@ async fn rename_product(
 
 async fn delete_batch(
     State(app): State<App>,
+    Extension(user): Extension<User>,
     Path(id): Path<i64>,
 ) -> Result<StatusCode, StatusCode> {
-    match db::delete_batch(&app.pool, id).await.map_err(internal)? {
+    match db::delete_batch(&app.pool, user.actor(), id)
+        .await
+        .map_err(internal)?
+    {
         true => Ok(StatusCode::NO_CONTENT),
         false => Err(StatusCode::NOT_FOUND),
     }
@@ -407,19 +511,35 @@ async fn delete_batch(
 
 async fn chat(
     State(app): State<App>,
+    Extension(user): Extension<User>,
     Json(request): Json<ChatRequest>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let (messages, photo) =
         agent::prepare(&request).map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
-    let answer = agent::run(&app.pool, &app.llm, &request.today, messages, photo)
+    let asked = request.messages.last().map_or("", |m| m.text.as_str());
+    let details = json!({ "after": {
+        "message": asked.chars().take(500).collect::<String>(),
+        "with_photo": request.messages.last().is_some_and(|m| m.image.is_some()),
+    } });
+    db::record_event(&app.pool, user.actor(), "assistant_asked", details)
         .await
-        .map_err(|error| {
-            tracing::error!("chat failed: {error:#}");
-            (
-                StatusCode::BAD_GATEWAY,
-                "The AI request failed.".to_string(),
-            )
-        })?;
+        .map_err(failed)?;
+    let answer = agent::run(
+        &app.pool,
+        &user.0,
+        &app.llm,
+        &request.today,
+        messages,
+        photo,
+    )
+    .await
+    .map_err(|error| {
+        tracing::error!("chat failed: {error:#}");
+        (
+            StatusCode::BAD_GATEWAY,
+            "The AI request failed.".to_string(),
+        )
+    })?;
     Ok(Json(
         json!({ "reply": answer.reply, "saved": answer.saved, "matches": answer.matches }),
     ))

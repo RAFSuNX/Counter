@@ -2,6 +2,7 @@
 import base64
 import json
 import os
+import re
 import shlex
 import subprocess
 import time
@@ -259,6 +260,69 @@ for batch in (by_total, by_unit):
     assert call("DELETE", f"/api/batches/{batch['batch_id']}")[0] == 204
 passed("the assistant corrects records instead of adding new ones")
 
+def activity(query=""):
+    return json.loads(call("GET", "/api/activity" + query)[1])
+
+
+made = json.loads(call("POST", "/api/batches", {**form, "article_number": "LOG-1", "image": jpeg(b"AAAB")})[1])
+batch, mine = f"/api/batches/{made['batch_id']}", f"?product={made['product_id']}"
+call("PATCH", batch, {"quantity": 20})
+call("PATCH", batch, {"quantity": 20})  # changes nothing, so it is not logged
+call("PATCH", batch, {"quantity": 0})  # refused, so it is not logged
+chat(f'CALL update_import {{"batch_id": {made["batch_id"]}, "imported_on": "2026-05-06"}}')
+call("PATCH", f"/api/products/{made['product_id']}", {"article_number": "LOG-2"})
+extra = json.loads(call("POST", f"/api/products/{made['product_id']}/photos", {"image": jpeg(b"ABBB")})[1])["photo_id"]
+call("DELETE", f"/api/photos/{extra}")
+call("DELETE", batch)
+log = activity(mine)
+assert [(e["action"], e["via"], e["article_number"]) for e in reversed(log)] == [
+    ("import_added", "app", "LOG-1"), ("import_edited", "app", "LOG-1"), ("import_edited", "assistant", "LOG-1"),
+    ("article_renamed", "app", "LOG-2"), ("photo_added", "app", "LOG-2"), ("photo_deleted", "app", "LOG-2"),
+    ("import_deleted", "app", "LOG-2")], log
+assert {e["username"] for e in log} == {"admin"} and all(e["happened_at"] for e in log)
+edit = log[-2]["details"]
+assert (edit["before"]["quantity"], edit["after"]["quantity"]) == (10, 20), edit
+gone = log[0]["details"]
+assert gone["before"]["quantity"] == 20 and gone["before"]["photos"] == 1 and gone["after"]["product_deleted"], gone
+assert len(activity(f"{mine}&before={log[2]['id']}")) == 4
+assert len(activity("?search=log-1&kind=article")) == 1 and not activity("?search=nobody")
+actions = [e["action"] for e in activity("?kind=account")]
+assert {"account_signed_in", "account_signed_out", "account_password_changed"} <= set(actions), actions
+login("admin", "wrong-one")
+login("typed-my-password-here", "x")
+accounts = activity("?kind=account")
+assert [(e["action"], e["username"]) for e in accounts[:2]] == [
+    ("account_sign_in_failed", "unknown user"), ("account_sign_in_failed", "admin")], accounts[:2]
+assert not any(secret in json.dumps(accounts) for secret in ("long-enough-1", "wrong-one", "typed-my-password-here"))
+assert call("POST", "/api/exports/products")[0] == 204 and call("POST", "/api/exports/users")[0] == 404
+assert activity()[0]["action"] == "export_products"
+chat('CALL search_products {"query": "zzz"}')
+assert "zzz" in activity("?kind=assistant")[0]["details"]["after"]["message"]
+assert call("GET", "/api/activity", cookie="")[0] == 401
+for change in ("DELETE FROM activity", "UPDATE activity SET username = 'x'"):
+    assert subprocess.run(PSQL + ["-qv", "ON_ERROR_STOP=1", "-c", change], capture_output=True).returncode != 0
+passed("the activity log has who, what and when for every change, and cannot be altered")
+
 assert call("POST", "/api/chat", {"today": "2026-12-31", "messages": [{"role": "system", "text": "hi"}]})[0] == 400
 assert send("x", "https://example.com/a.jpg")[0] == 400
 passed("forged role and remote image URL rejected")
+
+# Every text in the pages and in t(), plus what the server says to people, has Bengali in lang.js.
+page = {path: call("GET", path, cookie="")[1].decode() for path in ("/login", "/lang.js", "/app.js")}
+page["/"] = call("GET", "/")[1].decode()
+bengali = set(re.findall(r"'((?:[^'\\]|\\.)+)': '", page["/lang.js"]))
+texts = set()
+for path in ("/", "/login"):
+    html = re.sub(r"<(script|style|svg).*?</\1>", "", page[path], flags=re.S)
+    texts |= {text.strip() for text in re.findall(r">([^<>]+)<", html)}
+    texts |= set(re.findall(r'(?:placeholder|aria-label|alt)="([^"]+)"', html))
+texts |= set(re.findall(r"(?:\bt\(|textContent: |title: |text: |button\(|toast\(|kpi\(|field\(|emptyState\()'([^']+)'", page["/app.js"]))
+texts |= set(re.findall(r"'(\{who\}[^']*|Failed sign-in[^']*)'", page["/app.js"]))
+missing = {text for text in texts if re.search("[A-Za-z]{2}", text) and text != "Counter"} - bengali
+assert not missing, missing
+assert call("GET", "/fonts/geist.woff2", cookie="")[1][:4] == call("GET", "/fonts/anek-bangla.woff2", cookie="")[1][:4] == b"wOF2"
+passed("every text in the pages has Bengali")
+
+add({"article_number": "বাং-০৭", "quantity": 1, "unit_price": 1})
+assert "বাং-07" in inventory()
+passed("Bengali digits in an article number are stored as 0-9")

@@ -10,6 +10,7 @@
 <link rel="apple-touch-icon" href="/icon-192.png">
 <title>Sign in · Counter</title>
 <link rel="stylesheet" href="/style.css">
+<script src="/lang.js" defer></script>
 </head>
 <body>
 <div class="signin">
@@ -20,6 +21,7 @@
     <label>Password <input id="password" type="password" autocomplete="current-password" required></label>
     <p class="error" id="error" role="alert"></p>
     <button class="primary" id="submit">Sign in</button>
+    <div class="toggle" role="group" aria-label="Language" data-languages></div>
   </form>
 </div>
 <script>
@@ -35,10 +37,10 @@ $('form').onsubmit = async (event) => {
       body: JSON.stringify({ username: $('username').value.trim(), password: $('password').value }),
     });
     if (response.ok) return location.replace('/');
-    $('error').textContent = response.status === 401 ? 'Wrong username or password.' : 'Sign-in failed. Try again.';
+    $('error').textContent = t(response.status === 401 ? 'Wrong username or password.' : 'Sign-in failed. Try again.');
     $('password').select();
   } catch {
-    $('error').textContent = 'Cannot reach the server.';
+    $('error').textContent = t('Cannot reach the server.');
   }
   $('submit').disabled = false;
 };

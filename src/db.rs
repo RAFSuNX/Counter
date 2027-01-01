@@ -17,8 +17,70 @@ pub struct Batch {
     pub imported_on: String,
 }
 
+/// Who makes a change, and whether by hand ("app") or through the chat ("assistant").
+#[derive(Clone, Copy)]
+pub struct Actor<'a> {
+    pub username: &'a str,
+    pub via: &'static str,
+}
+
+/// Writes an activity entry. Pass the transaction of the change, so neither exists without the other.
+async fn record(
+    conn: &mut PgConnection,
+    actor: Actor<'_>,
+    action: &str,
+    product: Option<(i64, &str)>,
+    details: Value,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO activity (username, via, action, product_id, article_number, details)
+         VALUES ($1, $2, $3, $4, $5, $6)",
+    )
+    .bind(actor.username)
+    .bind(actor.via)
+    .bind(action)
+    .bind(product.map(|p| p.0))
+    .bind(product.map(|p| p.1))
+    .bind(details)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Up to 50 entries, newest first. `kind` is the first word of the action, such as "import".
+pub async fn activity(
+    pool: &PgPool,
+    before: Option<i64>,
+    search: Option<&str>,
+    kind: Option<&str>,
+    product_id: Option<i64>,
+) -> Result<Value> {
+    Ok(sqlx::query_scalar(
+        "SELECT COALESCE(json_agg(t ORDER BY t.id DESC), '[]') FROM (
+           SELECT * FROM activity
+           WHERE ($1::bigint IS NULL OR id < $1)
+             AND ($2::text IS NULL OR strpos(upper(concat_ws(' ', article_number, username,
+                     details->'before'->>'article_number')), upper($2)) > 0)
+             AND ($3::text IS NULL OR split_part(action, '_', 1) = $3)
+             AND ($4::bigint IS NULL OR product_id = $4)
+           ORDER BY id DESC LIMIT 50
+         ) t",
+    )
+    .bind(before)
+    .bind(search)
+    .bind(kind)
+    .bind(product_id)
+    .fetch_one(pool)
+    .await?)
+}
+
 /// Records one import, creating the product if it is new, and adds the photo if one is given.
-pub async fn add_batch(pool: &PgPool, batch: Batch, photo: Option<Photo>) -> Result<Value> {
+pub async fn add_batch(
+    pool: &PgPool,
+    actor: Actor<'_>,
+    batch: Batch,
+    photo: Option<Photo>,
+) -> Result<Value> {
     let mut tx = pool.begin().await?;
 
     // The no-op update locks the row and returns its id; xmax is 0 only for a fresh insert.
@@ -57,16 +119,23 @@ pub async fn add_batch(pool: &PgPool, batch: Batch, photo: Option<Photo>) -> Res
     .fetch_one(&mut *tx)
     .await?;
 
+    saved["new_product"] = json!(new_product);
+    saved["photo_id"] = json!(photo_id);
+    let product = Some((product_id, batch.article_number.as_str()));
+    record(
+        &mut tx,
+        actor,
+        "import_added",
+        product,
+        json!({ "after": saved }),
+    )
+    .await?;
     tx.commit().await?;
     saved["product_id"] = json!(product_id);
     saved["article_number"] = json!(batch.article_number);
-    saved["new_product"] = json!(new_product);
-    saved["photo_id"] = json!(photo_id);
     Ok(saved)
 }
 
-/// Adds a photo next to the product's others; nothing is overwritten.
-/// None if there is no such product or it already has this exact picture.
 /// New values for an import; None leaves a value as it is.
 pub struct Changes {
     pub quantity: Option<i32>,
@@ -77,11 +146,16 @@ pub struct Changes {
 
 /// Edits an import and its price. The ids stay, so everything linked to them does too.
 /// The result carries `before`, so the edit can be undone. None if there is no such import.
-pub async fn update_batch(pool: &PgPool, batch_id: i64, changes: Changes) -> Result<Option<Value>> {
+pub async fn update_batch(
+    pool: &PgPool,
+    actor: Actor<'_>,
+    batch_id: i64,
+    changes: Changes,
+) -> Result<Option<Value>> {
     let mut tx = pool.begin().await?;
 
     let before: Option<Value> = sqlx::query_scalar(
-        "SELECT json_build_object('article_number', pr.article_number, 'quantity', b.quantity,
+        "SELECT json_build_object('product_id', pr.id, 'article_number', pr.article_number, 'quantity', b.quantity,
              'unit_price', p.unit_price, 'total_price', p.total_price, 'basis', p.basis,
              'imported_on', b.imported_on)
          FROM batches b JOIN prices p ON p.batch_id = b.id JOIN products pr ON pr.id = b.product_id
@@ -125,8 +199,19 @@ pub async fn update_batch(pool: &PgPool, batch_id: i64, changes: Changes) -> Res
     .fetch_one(&mut *tx)
     .await?;
 
+    let product_id = before["product_id"].take().as_i64().unwrap_or_default();
+    let article_number = before["article_number"].take();
+    let same = |key: &str| before[key] == after[key];
+    if !["quantity", "unit_price", "total_price", "imported_on"]
+        .into_iter()
+        .all(same)
+    {
+        let product = Some((product_id, article_number.as_str().unwrap_or_default()));
+        let details = json!({ "before": before, "after": after });
+        record(&mut tx, actor, "import_edited", product, details).await?;
+    }
     tx.commit().await?;
-    after["article_number"] = before["article_number"].take();
+    after["article_number"] = article_number;
     after["before"] = before;
     Ok(Some(after))
 }
@@ -143,6 +228,7 @@ pub enum Renamed {
 /// Changes a product's article number. Its imports and photos are linked by id and stay.
 pub async fn rename_product(
     pool: &PgPool,
+    actor: Actor<'_>,
     product_id: i64,
     article_number: &str,
 ) -> Result<Renamed> {
@@ -170,10 +256,17 @@ pub async fn rename_product(
         .bind(article_number)
         .execute(&mut *tx)
         .await?;
+    if from != article_number {
+        let details = json!({ "before": { "article_number": from }, "after": { "article_number": article_number } });
+        let product = Some((product_id, article_number));
+        record(&mut tx, actor, "article_renamed", product, details).await?;
+    }
     tx.commit().await?;
     Ok(Renamed::Done { from })
 }
 
+/// Adds a photo next to the product's others; nothing is overwritten.
+/// None if there is no such product or it already has this exact picture.
 async fn store_photo(
     conn: &mut PgConnection,
     article_number: &str,
@@ -193,8 +286,31 @@ async fn store_photo(
     .await?)
 }
 
-pub async fn add_photo(pool: &PgPool, article_number: &str, photo: Photo) -> Result<Option<i64>> {
-    store_photo(&mut *pool.acquire().await?, article_number, photo).await
+pub async fn add_photo(
+    pool: &PgPool,
+    actor: Actor<'_>,
+    article_number: &str,
+    photo: Photo,
+) -> Result<Option<i64>> {
+    let mut tx = pool.begin().await?;
+    let Some(photo_id) = store_photo(&mut tx, article_number, photo).await? else {
+        return Ok(None);
+    };
+    let product_id = sqlx::query_scalar("SELECT product_id FROM product_photos WHERE id = $1")
+        .bind(photo_id)
+        .fetch_one(&mut *tx)
+        .await?;
+    let details = json!({ "after": { "photo_id": photo_id } });
+    record(
+        &mut tx,
+        actor,
+        "photo_added",
+        Some((product_id, article_number)),
+        details,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Some(photo_id))
 }
 
 pub async fn article_number(pool: &PgPool, product_id: i64) -> Result<Option<String>> {
@@ -206,12 +322,53 @@ pub async fn article_number(pool: &PgPool, product_id: i64) -> Result<Option<Str
     )
 }
 
-pub async fn delete_photo(pool: &PgPool, photo_id: i64) -> Result<bool> {
-    let result = sqlx::query("DELETE FROM product_photos WHERE id = $1")
-        .bind(photo_id)
-        .execute(pool)
-        .await?;
-    Ok(result.rows_affected() > 0)
+pub async fn delete_photo(pool: &PgPool, actor: Actor<'_>, photo_id: i64) -> Result<bool> {
+    let mut tx = pool.begin().await?;
+    let product: Option<(i64, String)> = sqlx::query_as(
+        "DELETE FROM product_photos f USING products p
+         WHERE f.id = $1 AND p.id = f.product_id RETURNING p.id, p.article_number",
+    )
+    .bind(photo_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((product_id, article_number)) = product else {
+        return Ok(false);
+    };
+    let details = json!({ "before": { "photo_id": photo_id } });
+    record(
+        &mut tx,
+        actor,
+        "photo_deleted",
+        Some((product_id, &article_number)),
+        details,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+/// Records something a user did that changes no stock, such as signing in.
+pub async fn record_event(
+    pool: &PgPool,
+    actor: Actor<'_>,
+    action: &str,
+    details: Value,
+) -> Result<()> {
+    record(&mut *pool.acquire().await?, actor, action, None, details).await
+}
+
+/// Records a wrong password. A name that is no user is left out: people type passwords there by mistake.
+pub async fn record_failed_sign_in(pool: &PgPool, username: &str) -> Result<()> {
+    let known: Option<String> =
+        sqlx::query_scalar("SELECT username FROM users WHERE username = $1")
+            .bind(username)
+            .fetch_optional(pool)
+            .await?;
+    let actor = Actor {
+        username: known.as_deref().unwrap_or("unknown user"),
+        via: "app",
+    };
+    record_event(pool, actor, "account_sign_in_failed", json!({})).await
 }
 
 /// Signs in: returns a new session token if the password is right.
@@ -241,20 +398,26 @@ pub async fn create_session(
 /// Changes a password if the current one is right. The database then ends all that user's sessions.
 pub async fn change_password(
     pool: &PgPool,
-    username: &str,
+    actor: Actor<'_>,
     current: &str,
     new: &str,
 ) -> Result<bool> {
+    let mut tx = pool.begin().await?;
     let result = sqlx::query(
         "UPDATE users SET password_hash = crypt($3, gen_salt('bf', 10))
          WHERE username = $1 AND password_hash = crypt($2, password_hash)",
     )
-    .bind(username)
+    .bind(actor.username)
     .bind(current)
     .bind(new)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
-    Ok(result.rows_affected() > 0)
+    if result.rows_affected() == 0 {
+        return Ok(false);
+    }
+    record(&mut tx, actor, "account_password_changed", None, json!({})).await?;
+    tx.commit().await?;
+    Ok(true)
 }
 
 /// Who a session token belongs to, if it is still valid.
@@ -268,12 +431,14 @@ pub async fn session_user(pool: &PgPool, token: &str) -> Result<Option<String>> 
     .await?)
 }
 
-pub async fn delete_session(pool: &PgPool, token: &str) -> Result<()> {
+pub async fn delete_session(pool: &PgPool, actor: Actor<'_>, token: &str) -> Result<()> {
+    let mut tx = pool.begin().await?;
     sqlx::query("DELETE FROM sessions WHERE token_hash = digest($1, 'sha256')")
         .bind(token)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
-    Ok(())
+    record(&mut tx, actor, "account_signed_out", None, json!({})).await?;
+    Ok(tx.commit().await?)
 }
 
 /// Totals and batches for one product, or for all of them.
@@ -339,33 +504,53 @@ pub async fn photo(pool: &PgPool, photo_id: i64) -> Result<Option<(Vec<u8>, Stri
 }
 
 /// Removes one import, and the product too if that was its last one.
-pub async fn delete_batch(pool: &PgPool, batch_id: i64) -> Result<bool> {
+pub async fn delete_batch(pool: &PgPool, actor: Actor<'_>, batch_id: i64) -> Result<bool> {
     let mut tx = pool.begin().await?;
 
     // Lock the product first so an import arriving at the same time is not cascaded away.
-    let product_id: Option<i64> = sqlx::query_scalar(
-        "SELECT id FROM products WHERE id = (SELECT product_id FROM batches WHERE id = $1) FOR UPDATE",
+    let product: Option<(i64, String)> = sqlx::query_as(
+        "SELECT id, article_number FROM products WHERE id = (SELECT product_id FROM batches WHERE id = $1) FOR UPDATE",
     )
     .bind(batch_id)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some(product_id) = product_id else {
+    let Some((product_id, article_number)) = product else {
         return Ok(false);
     };
 
-    let deleted = sqlx::query("DELETE FROM batches WHERE id = $1")
-        .bind(batch_id)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
-    sqlx::query(
+    // None if someone else deleted it while this waited for the lock.
+    let before: Option<Value> = sqlx::query_scalar(
+        "WITH gone AS (DELETE FROM batches WHERE id = $1 RETURNING *)
+         SELECT json_build_object('batch_id', b.id, 'price_id', c.id, 'quantity', b.quantity,
+             'unit_price', c.unit_price, 'total_price', c.total_price, 'imported_on', b.imported_on,
+             'photos', (SELECT count(*) FROM product_photos WHERE product_id = b.product_id))
+         FROM gone b JOIN prices c ON c.batch_id = b.id",
+    )
+    .bind(batch_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(before) = before else {
+        return Ok(false);
+    };
+    let product_deleted = sqlx::query(
         "DELETE FROM products WHERE id = $1
          AND NOT EXISTS (SELECT 1 FROM batches WHERE product_id = $1)",
     )
     .bind(product_id)
     .execute(&mut *tx)
-    .await?;
+    .await?
+    .rows_affected()
+        > 0;
 
+    let details = json!({ "before": before, "after": { "product_deleted": product_deleted } });
+    record(
+        &mut tx,
+        actor,
+        "import_deleted",
+        Some((product_id, &article_number)),
+        details,
+    )
+    .await?;
     tx.commit().await?;
-    Ok(deleted > 0)
+    Ok(true)
 }
