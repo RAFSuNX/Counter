@@ -1,33 +1,33 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: stocktracker
-  namespace: stocktracker
+  name: counter
+  namespace: counter
 spec:
   replicas: 1
   selector:
     matchLabels:
-      app: stocktracker
+      app: counter
   template:
     metadata:
       labels:
-        app: stocktracker
+        app: counter
     spec:
       containers:
-        - name: stocktracker
-          image: ghcr.io/rafsunx/counter:latest # {"$imagepolicy": "flux-system:stocktracker"}
+        - name: counter
+          image: ghcr.io/rafsunx/counter:latest # {"$imagepolicy": "flux-system:counter"}
           ports:
             - containerPort: 8080
           env:
             - name: DATABASE_URL
               valueFrom:
                 secretKeyRef:
-                  name: stocktracker-secret
+                  name: counter-secret
                   key: database-url
             - name: OPENAI_API_KEY
               valueFrom:
                 secretKeyRef:
-                  name: stocktracker-secret
+                  name: counter-secret
                   key: openai-api-key
             - name: OPENAI_BASE_URL
               value: https://api.openai.com/v1
@@ -40,7 +40,7 @@ spec:
             - name: EMBEDDING_API_KEY
               valueFrom:
                 secretKeyRef:
-                  name: stocktracker-secret
+                  name: counter-secret
                   key: embedding-api-key
             - name: RUST_LOG
               value: info
@@ -54,10 +54,10 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: stocktracker
-  namespace: stocktracker
+  name: counter
+  namespace: counter
 spec:
   selector:
-    app: stocktracker
+    app: counter
   ports:
     - port: 8080

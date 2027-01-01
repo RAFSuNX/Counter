@@ -1,7 +1,7 @@
 apiVersion: image.toolkit.fluxcd.io/v1beta2
 kind: ImageRepository
 metadata:
-  name: stocktracker
+  name: counter
   namespace: flux-system
 spec:
   image: ghcr.io/rafsunx/counter
@@ -12,11 +12,11 @@ spec:
 apiVersion: image.toolkit.fluxcd.io/v1beta2
 kind: ImagePolicy
 metadata:
-  name: stocktracker
+  name: counter
   namespace: flux-system
 spec:
   imageRepositoryRef:
-    name: stocktracker
+    name: counter
   policy:
     semver:
       range: ">=0.1.0"
@@ -24,7 +24,7 @@ spec:
 apiVersion: image.toolkit.fluxcd.io/v1beta1
 kind: ImageUpdateAutomation
 metadata:
-  name: stocktracker
+  name: counter
   namespace: flux-system
 spec:
   interval: 1m
@@ -39,7 +39,7 @@ spec:
       author:
         name: flux
         email: flux@rafsunx
-      messageTemplate: "chore: update stocktracker image to {{range .Updated.Images}}{{.}}{{end}}"
+      messageTemplate: "chore: update counter image to {{range .Updated.Images}}{{.}}{{end}}"
     push:
       branch: main
   update:
