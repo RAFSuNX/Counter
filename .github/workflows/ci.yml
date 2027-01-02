@@ -30,24 +30,55 @@ jobs:
         env:
           DATABASE_URL: postgres://postgres:test@127.0.0.1:5432/postgres
 
-  build-push:
+  image:
+    name: Build ${{ matrix.arch }}
     needs: check
     if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
     permissions:
       contents: read
       packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
     steps:
       - uses: actions/checkout@v4
-      - uses: docker/login-action@v3
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/build-push-action@v5
+      - uses: docker/build-push-action@v6
         with:
           push: true
-          tags: |
-            ghcr.io/rafsunx/counter:latest
-            ghcr.io/rafsunx/counter:0.1.${{ github.run_number }}
-            ghcr.io/rafsunx/counter:${{ github.sha }}
+          platforms: linux/${{ matrix.arch }}
+          tags: ghcr.io/rafsunx/counter:sha-${{ github.sha }}-${{ matrix.arch }}
+          cache-from: type=gha,scope=counter-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=counter-${{ matrix.arch }}
+
+  manifest:
+    needs: image
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Create multi-arch manifest
+        env:
+          SHA: ${{ github.sha }}
+          RUN: ${{ github.run_number }}
+        run: |
+          R="ghcr.io/rafsunx/counter"
+          docker buildx imagetools create \
+            -t "$R:latest" -t "$R:0.1.$RUN" -t "$R:sha-$SHA" \
+            "$R:sha-$SHA-amd64" "$R:sha-$SHA-arm64"
