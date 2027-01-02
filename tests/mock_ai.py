@@ -64,7 +64,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, {"error": "quota"})
             last = messages[-1]
             photos = 0 if last["role"] == "tool" else sum(p["type"] == "image_url" for p in last["content"])
-            content = f"{results[-1]} photos={photos} model={body['model']} effort={body.get('reasoning_effort')}"
+            content = f"{results[-1]} photos={photos} model={body['model']} effort={body.get('reasoning_effort')} temperature={body.get('temperature')}"
             message = {"role": "assistant", "content": content}
         self.reply(200, {"choices": [{"message": message}]})
 

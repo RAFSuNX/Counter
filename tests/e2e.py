@@ -156,7 +156,7 @@ passed("a second photo is added, the first is kept, a repeat is ignored")
 found = chat("CALL find_by_photo {}", jpeg(b"AAAAA"))
 assert [m["article_number"] for m in found["matches"]] == ["MUG-1", "BOX-1"], found
 assert found["matches"][0]["photo_id"] == a["photo_id"] and "batches" not in found["matches"][0], found
-assert "photos=2" in found["reply"] and "model=test-model effort=None" in found["reply"], found
+assert "photos=2" in found["reply"] and "model=test-model effort=None temperature=None" in found["reply"], found
 assert chat("CALL find_by_photo {}", jpeg(b"BBBB"))["matches"][0]["article_number"] == "BOX-1"
 passed("picture search ranks by the closest photo and offers matches")
 

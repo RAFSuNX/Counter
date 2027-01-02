@@ -27,6 +27,9 @@ struct Endpoint {
 pub struct Llm {
     http: reqwest::Client,
     chat: Endpoint,
+    /// Optional settings of the chat request. Models differ in which they accept.
+    temperature: Option<f64>,
+    reasoning_effort: Option<String>,
     embeddings: Endpoint,
 }
 
@@ -38,6 +41,12 @@ impl Llm {
             api_key: var("OPENAI_API_KEY").context("OPENAI_API_KEY must be set")?,
             model: var("OPENAI_MODEL").unwrap_or_else(|| "gpt-6-luna".into()),
         };
+        let temperature = var("OPENAI_TEMPERATURE")
+            .map(|v| v.parse().context("OPENAI_TEMPERATURE must be a number"))
+            .transpose()?;
+        // GPT-6 takes function tools on Chat Completions only with reasoning off.
+        let reasoning_effort = var("OPENAI_REASONING_EFFORT")
+            .or_else(|| chat.model.contains("gpt-6").then(|| "none".into()));
         // Embeds pictures, in Jina's format: {"model", "input": [{"image"} or {"text"}]}.
         let base_url = var("EMBEDDING_BASE_URL");
         let api_key = var("EMBEDDING_API_KEY");
@@ -56,6 +65,8 @@ impl Llm {
                 .timeout(Duration::from_secs(60))
                 .build()?,
             chat,
+            temperature,
+            reasoning_effort,
             embeddings,
         })
     }
@@ -82,11 +93,12 @@ impl Llm {
             "model": self.chat.model,
             "messages": messages,
             "tools": tools(),
-            "temperature": 0,
         });
-        // GPT-6 takes function tools on Chat Completions only with reasoning off.
-        if self.chat.model.contains("gpt-6") {
-            body["reasoning_effort"] = json!("none");
+        if let Some(temperature) = self.temperature {
+            body["temperature"] = json!(temperature);
+        }
+        if let Some(effort) = &self.reasoning_effort {
+            body["reasoning_effort"] = json!(effort);
         }
         reply_message(self.post(&self.chat, "chat/completions", &body).await?)
     }
@@ -122,6 +134,16 @@ fn reply_message(mut response: Value) -> Result<Value> {
         .map(Value::take)
         .filter(Value::is_object)
         .context("model returned no message")
+}
+
+/// The model's words: its answer, or its reason for refusing.
+fn reply_text(message: &Value) -> Result<String> {
+    ["content", "refusal"]
+        .iter()
+        .filter_map(|key| message[key].as_str())
+        .find(|words| !words.trim().is_empty())
+        .map(String::from)
+        .context("model returned an empty answer")
 }
 
 fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
@@ -233,7 +255,7 @@ For every message, work through these four steps silently. Reply with the result
 - Sales, usage or removal: say the app does not track them yet. Record nothing.
 - A photo to identify: call find_by_photo. The user sees the matches as pictures they can tap. Never record stock for, or add a photo to, a product you identified only from a photo until the user confirms it.
 - Set save_photo, or call add_photo, only when the user's own words or confirmation tie the attached photo to that article number. A photo sent about one article must not be saved to another.
-- A photo stays available for the whole session. If the user sent one earlier in the conversation and has not sent a new one, use that earlier photo — do not ask them to send it again unless the conversation has clearly moved on to a different product.
+- A photo sent earlier still counts as attached while you can see it in the conversation: use it, and do not ask for it again. If you need a photo and can see none from the user, ask them to send it again.
 
 4. ACT
 - Call the tools, then check each result before you answer. Say something is saved only if the tool returned it. If a tool returns an error, say in plain words what is wrong and what you need; retry only after changing the input.
@@ -294,7 +316,10 @@ struct Turn<'a> {
 impl Turn<'_> {
     /// The attached photo with its embedding.
     async fn embedded_photo(&self) -> Result<db::Photo> {
-        let image = self.photo.clone().context("no photo is attached")?;
+        let image = self
+            .photo
+            .clone()
+            .context("no photo is attached; ask the user to send it again")?;
         self.llm.embed_photo(image).await
     }
 
@@ -465,7 +490,7 @@ async fn converse(turn: &mut Turn<'_>, messages: &mut Vec<Value>) -> Result<Stri
         let message = turn.llm.chat(messages).await?;
         messages.push(message.clone());
         let Some(calls) = message["tool_calls"].as_array().filter(|c| !c.is_empty()) else {
-            return Ok(message["content"].as_str().unwrap_or_default().to_string());
+            return reply_text(&message);
         };
         for call in calls {
             let name = call["function"]["name"].as_str().unwrap_or_default();
@@ -502,5 +527,12 @@ mod tests {
         }
         let ok = json!({ "choices": [{ "message": { "content": "hi" } }] });
         assert_eq!(reply_message(ok).unwrap()["content"], "hi");
+    }
+
+    #[test]
+    fn a_refusal_is_shown_and_an_empty_answer_is_an_error() {
+        let refused = json!({ "content": null, "refusal": "I can't help with that." });
+        assert_eq!(reply_text(&refused).unwrap(), "I can't help with that.");
+        assert!(reply_text(&json!({ "content": "", "refusal": null })).is_err());
     }
 }
