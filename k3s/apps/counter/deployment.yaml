@@ -18,32 +18,11 @@ spec:
           image: ghcr.io/rafsunx/counter:latest # {"$imagepolicy": "flux-system:counter"}
           ports:
             - containerPort: 8080
-          env:
-            - name: DATABASE_URL
-              valueFrom:
-                secretKeyRef:
-                  name: counter-secret
-                  key: database-url
-            - name: OPENAI_API_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: counter-secret
-                  key: openai-api-key
-            - name: OPENAI_BASE_URL
-              value: https://api.openai.com/v1
-            - name: OPENAI_MODEL
-              value: gpt-6-luna
-            - name: EMBEDDING_BASE_URL
-              value: https://api.jina.ai/v1
-            - name: EMBEDDING_MODEL
-              value: jina-clip-v2
-            - name: EMBEDDING_API_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: counter-secret
-                  key: embedding-api-key
-            - name: RUST_LOG
-              value: info
+          # Every setting, with the names in .env.example. To use another API, change the secret and restart:
+          # kubectl -n counter create secret generic counter-secret --from-env-file=server.env
+          envFrom:
+            - secretRef:
+                name: counter-secret
           readinessProbe:
             httpGet:
               path: /health
