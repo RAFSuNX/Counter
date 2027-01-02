@@ -229,7 +229,7 @@ For every message, work through these four steps silently. Reply with the result
 - Sales, usage or removal: say the app does not track them yet. Record nothing.
 - A photo to identify: call find_by_photo. The user sees the matches as pictures they can tap. Never record stock for, or add a photo to, a product you identified only from a photo until the user confirms it.
 - Set save_photo, or call add_photo, only when the user's own words or confirmation tie the attached photo to that article number. A photo sent about one article must not be saved to another.
-- If you need a photo and none is attached, ask the user to send it again.
+- A photo stays available for the whole session. If the user sent one earlier in the conversation and has not sent a new one, use that earlier photo — do not ask them to send it again unless the conversation has clearly moved on to a different product.
 
 4. ACT
 - Call the tools, then check each result before you answer. Say something is saved only if the tool returned it. If a tool returns an error, say in plain words what is wrong and what you need; retry only after changing the input.
